@@ -1,0 +1,17 @@
+.cache/
+bin/
+dist/
+*.exe
+*.test
+*.syso
+*.log
+*.bin
+*.mp4
+*.mov
+*.mkv
+*.zip
+*.key
+display.json
+profiles.json
+.idea/
+.vscode/

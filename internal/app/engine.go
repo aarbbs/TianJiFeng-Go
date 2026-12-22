@@ -1,0 +1,390 @@
+package app
+
+import (
+	"context"
+	"image"
+	"io"
+	"runtime/debug"
+	"strings"
+	"time"
+
+	"tianjifeng/internal/media"
+	"tianjifeng/internal/panel"
+	"tianjifeng/internal/prefs"
+	"tianjifeng/internal/render"
+	"tianjifeng/internal/sensors"
+)
+
+type status struct {
+	reusable                            bool
+	Skipped                             time.Duration
+	Sample                              sensors.Sample
+	Port, Ports, PanelError, MediaError string
+	Live, Completed, Waiting, Ended     bool
+	Preview                             *image.RGBA
+}
+
+type action int
+
+const (
+	toggleLive action = iota
+	rescan
+	replay
+)
+
+// All device and renderer state belongs to this worker. Sensors and media
+// decoding run independently and never queue more than one frame.
+type engine struct {
+	recycled  chan *image.RGBA
+	kernel    sensors.KernelSession
+	renderer  *render.Renderer
+	initial   prefs.Settings
+	autoStart bool
+	actions   chan action
+	changes   chan prefs.Settings
+	visible   chan bool
+	post      func(status)
+	scan      func() ([]panel.Device, error)
+	open      func(string) (io.WriteCloser, error)
+	log       eventLog
+}
+
+func newEngine(r *render.Renderer, cfg prefs.Settings) *engine {
+	return &engine{renderer: r, recycled: make(chan *image.RGBA, 1), initial: cfg, autoStart: true, actions: make(chan action, 1), changes: make(chan prefs.Settings, 1),
+		visible: make(chan bool, 1), scan: panel.Discover, open: panel.Connect, log: eventLog{dir: logDirectory()}}
+}
+
+// Only return owned previews after Bitmap.Update detaches them.
+// Never reuse the renderer background or a decoder-owned frame.
+func (e *engine) recycle(st status) {
+	if st.reusable && st.Preview != nil {
+		select {
+		case e.recycled <- st.Preview:
+		default:
+		}
+	}
+}
+
+// Each mailbox has exactly one producer.
+func latest[T any](ch chan T, v T) {
+	select {
+	case <-ch:
+	default:
+	}
+	ch <- v
+}
+
+type encoder struct {
+	panel.Encoder
+	scratch *image.RGBA
+}
+
+func sendImage(w io.Writer, img *image.RGBA, cfg prefs.Settings) error {
+	return new(encoder).send(w, img, cfg)
+}
+
+func (e *encoder) send(w io.Writer, img *image.RGBA, cfg prefs.Settings) error {
+	frame := render.Transform(e.scratch, img, cfg.Rotation, cfg.Brightness)
+	if frame != img {
+		e.scratch = frame
+	}
+	packet, err := e.EncodeJPEG(frame, []int{90, 75, 95}[cfg.Quality])
+	if err != nil {
+		return err
+	}
+	return panel.WritePacket(w, packet)
+}
+
+type session struct {
+	hiddenFrame *image.RGBA
+	*engine
+	cfg           prefs.Settings
+	st            status
+	port          io.WriteCloser
+	identity      string
+	wanted, shown bool
+	media         media.Player
+
+	polls     chan sensors.Request
+	lastPoll  sensors.Request
+	polling   bool
+	encoder   encoder
+	lastPaint time.Time
+	openError string
+}
+
+func (s *session) record(event string) { s.log.record(time.Now(), event) }
+
+func (s *session) closePort() {
+	if s.port != nil {
+		s.port.Close()
+		s.port = nil
+		s.record("停止推屏")
+	}
+	s.st.Live = false
+}
+
+func (s *session) lost() {
+	s.closePort()
+	s.st.PanelError = "连接中断，等待原设备"
+	s.record("写入中断")
+}
+
+func (s *session) discover() {
+	if s.port != nil {
+		return
+	}
+	items, err := s.scan()
+	names := make([]string, 0, len(items))
+	for _, d := range items {
+		names = append(names, d.Port)
+	}
+	s.st.Ports = strings.Join(names, "\n")
+	d, pickErr := panel.Choose(items, s.cfg.Preferred, s.identity)
+	s.st.Port = d.Port
+	if err != nil {
+		s.st.PanelError = "无法读取 USB 端口"
+		return
+	}
+	if pickErr != nil {
+		s.st.PanelError = pickErr.Error()
+		return
+	}
+	s.st.PanelError = s.openError
+	if !s.wanted {
+		return
+	}
+	if s.cfg.Theme == prefs.Custom && s.media.Last == nil {
+		return
+	}
+	s.st.PanelError = ""
+	if s.open == nil {
+		s.wanted = false
+		return
+	}
+	port, err := s.open(d.Port)
+	if err != nil {
+		s.st.PanelError = err.Error()
+		s.record("屏幕连接或握手失败")
+		// Only reconnect a previously verified device. A user can retry an
+		// unsuccessful first connection after fixing a busy or incompatible port.
+		if s.identity == "" {
+			s.wanted = false
+			s.openError = err.Error()
+		}
+		return
+	}
+	if err = panel.WritePacket(port, panel.LiveCommand()); err != nil {
+		port.Close()
+		s.st.PanelError = "无法切换实时显示模式"
+		s.wanted = false
+		return
+	}
+	s.port = port
+	s.identity = d.ID
+	s.st.Live = true
+	s.record("开始推屏")
+}
+
+func (s *session) syncSources(ctx context.Context) {
+	pause := !s.shown && s.port == nil
+	req := sensors.Request{Sensors: s.cfg.Sensors, Pause: pause}
+	if !s.polling || req != s.lastPoll {
+		latest(s.polls, req)
+		s.lastPoll = req
+		s.polling = true
+	}
+	opts := s.cfg.Media
+	if s.cfg.Theme != prefs.Custom || (pause && (!s.wanted || s.st.Port == "")) || opts.File == "" {
+		if s.media.Active() {
+			s.media.Stop()
+		}
+		s.st.MediaError = ""
+		s.st.Ended = false
+		return
+	}
+	if opts != s.media.Options {
+		s.st.Skipped = 0
+		s.media.Start(ctx, opts)
+		s.st.MediaError = ""
+		s.st.Ended = false
+	}
+}
+
+func (s *session) paint(send bool) {
+	if !s.shown && s.port == nil {
+		return
+	}
+	m := s.st.Sample
+	if time.Since(m.Time) > time.Duration([]int{1, 2, 5}[s.cfg.Sensors.Interval]+5)*time.Second {
+		m = sensors.EmptySample(time.Now())
+		m.Source = "等待数据"
+		s.st.Sample = m
+	}
+	m.Time = time.Now()
+	var img, spare *image.RGBA
+	if s.shown {
+		select {
+		case spare = <-s.recycled:
+		default:
+		}
+	}
+	if s.cfg.Theme == prefs.Custom && s.media.Last == nil {
+		img = s.renderer.Base
+		send = false
+	} else if !s.shown {
+		img = s.renderer.ComposeInto(s.hiddenFrame, m, s.cfg, s.media.Last)
+		if img != s.media.Last {
+			s.hiddenFrame = img
+		}
+	} else {
+		s.hiddenFrame = nil
+		img = s.renderer.ComposeInto(spare, m, s.cfg, s.media.Last)
+	}
+	if s.port != nil && send {
+		if err := s.encoder.send(s.port, img, s.cfg); err != nil {
+			s.lost()
+		}
+	}
+	if s.shown {
+		s.st.Waiting = s.wanted && !s.st.Live
+		if img != s.media.Last && img != s.renderer.Base {
+			// After encoding, a private image can be dimmed in place without rotation.
+			spare = img
+		}
+		s.st.Preview = render.Transform(spare, img, 0, s.cfg.Brightness)
+		s.st.reusable = s.st.Preview != s.media.Last && s.st.Preview != s.renderer.Base
+		s.post(s.st)
+		s.lastPaint = time.Now()
+		s.st.Preview = nil
+		s.st.Completed = false
+	}
+}
+
+func (e *engine) run(parent context.Context) {
+	ctx, cancel := context.WithCancel(parent)
+	s := session{engine: e, cfg: e.initial, shown: true, wanted: e.autoStart, polls: make(chan sensors.Request, 1)}
+	s.st.Sample = sensors.EmptySample(time.Now())
+	s.st.Sample.Source = "等待数据"
+	s.record("启动 " + prefs.Version)
+	samples := make(chan sensors.Sample, 1)
+	done := make(chan struct{})
+	go func() { defer close(done); sensors.Poll(ctx, s.polls, samples, &e.kernel) }()
+
+	defer func() {
+		cancel()
+		e.kernel.Stop()
+		s.closePort()
+		s.media.Stop()
+		<-done
+		s.record("退出")
+	}()
+	clock := time.NewTicker(time.Second)
+	scan := time.NewTicker(6 * time.Second)
+	heartbeat := time.NewTicker(1500 * time.Millisecond)
+	defer clock.Stop()
+	defer scan.Stop()
+	defer heartbeat.Stop()
+	s.discover()
+	s.syncSources(ctx)
+	s.paint(true)
+	for {
+		send := true
+		select {
+		case <-ctx.Done():
+			return
+		case <-scan.C:
+			s.record("")
+			if s.port != nil || !s.shown && !s.wanted {
+				continue
+			}
+			s.discover()
+		case <-heartbeat.C:
+			if s.port == nil {
+				continue
+			}
+			if err := panel.WritePacket(s.port, panel.LiveCommand()); err == nil {
+				continue
+			}
+			s.lost()
+		case <-clock.C:
+			if s.cfg.Theme == prefs.Custom && s.media.Last != nil && media.IsMovie(s.cfg.Media.File) && !s.st.Ended {
+				continue
+			}
+			if s.cfg.Theme == prefs.Custom && s.cfg.Style.Overlay == 0 {
+				send = false
+			}
+		case m := <-samples:
+			if s.st.Sample.Source != m.Source {
+				s.record("数据源 " + m.Source)
+			}
+			s.st.Sample = m
+			if s.shown && time.Since(s.lastPaint) > 700*time.Millisecond {
+				s.paint(false)
+			}
+			continue
+		case frame := <-s.media.Frames:
+			if frame.Err != nil {
+				s.st.MediaError = frame.Err.Error()
+				s.st.Ended = true
+				s.record("媒体读取失败")
+				send = false
+			}
+			if frame.Ended {
+				s.st.Ended = true
+				send = false
+			}
+			if frame.Image != nil {
+				s.st.Skipped = frame.Skipped
+				first := s.media.Last == nil
+				s.media.Last = frame.Image
+				if first && s.wanted && s.port == nil {
+					s.discover()
+				}
+			}
+		case s.shown = <-s.visible:
+			send = false
+			if !s.shown {
+				go debug.FreeOSMemory()
+			}
+		case cfg := <-s.changes:
+			if !cfg.Valid() {
+				continue
+			}
+			changedPort := s.cfg.Preferred != cfg.Preferred
+			changedTheme := s.cfg.Theme != cfg.Theme
+			s.cfg = cfg
+			if changedPort && !s.st.Live {
+				s.openError = ""
+				s.identity = ""
+				s.discover()
+			} else if changedTheme && s.wanted && s.port == nil && cfg.Theme != prefs.Custom {
+				s.discover()
+			}
+		case a := <-s.actions:
+			s.st.Completed = true
+			switch a {
+			case rescan:
+				s.openError = ""
+				s.discover()
+			case replay:
+				s.media.Stop()
+			case toggleLive:
+				s.openError = ""
+				if s.wanted || s.port != nil {
+					s.closePort()
+					s.wanted = false
+					s.identity = ""
+					s.st.PanelError = ""
+					s.discover()
+				} else {
+					s.wanted = true
+					s.discover()
+					heartbeat.Reset(1500 * time.Millisecond)
+				}
+			}
+		}
+		s.syncSources(ctx)
+		s.paint(send)
+	}
+}

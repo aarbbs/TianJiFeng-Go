@@ -1,0 +1,16 @@
+{
+  "name": "TianJiFeng-Go",
+  "slug": "tianjifeng-go",
+  "identifier": "org.tianjifeng.go",
+  "version": "0.6.0",
+  "description": "承影 4 英寸水冷屏的实时表盘与本地媒体控制器",
+  "license": "MIT",
+  "icon": "resources/icon.png",
+  "main": "./cmd/tianjifeng",
+  "out": "bin",
+  "resourcesExclude": ["icon.png"],
+  "i18n": {"source": "zh-Hans"},
+  "windows": {
+    "displayName": "天极风 Go"
+  }
+}
