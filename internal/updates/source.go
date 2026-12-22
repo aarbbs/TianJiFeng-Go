@@ -53,7 +53,8 @@ func Channel(ctx context.Context, repo, current string, beta bool) (Release, err
 // and signature before it replaces any installed files.
 type Source struct {
 	Repo         string
-	Proxy        bool
+	Route        int
+	Proxy        string
 	URL, Version string
 	Size         int64
 	cached       string
@@ -123,24 +124,51 @@ func (s *Source) validate(raw []byte, beta bool) error {
 	s.URL, s.Version, s.Size = m.URL, m.Version, m.Size
 	return nil
 }
-func (s *Source) download(ctx context.Context) (io.ReadCloser, error) {
+
+// tryArchive retries transport failures and short reads only on the routes
+// allowed by the user. The manifest and the URL handed to MyGo stay unchanged.
+func (s *Source) tryArchive(ctx context.Context, dst *os.File) (io.ReadCloser, error) {
 	if s.URL == "" || s.Size <= 0 {
 		return nil, errors.New("missing archive")
 	}
-	address := s.URL
-	if s.Proxy {
-		address = "https://gh-proxy.com/" + address
+	var last error = errors.New("invalid download route")
+	for _, address := range s.addresses() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		body, err := s.requestArchive(ctx, address)
+		if err != nil {
+			last = err
+			continue
+		}
+		if dst == nil {
+			return body, nil
+		}
+		if _, err = dst.Seek(0, io.SeekStart); err != nil {
+			body.Close()
+			return nil, err
+		}
+		n, err := io.Copy(dst, io.LimitReader(body, s.Size+1))
+		body.Close()
+		if err == nil && n == s.Size {
+			return nil, dst.Truncate(n)
+		}
+		last = errors.New("incomplete download")
 	}
+	return nil, last
+}
+
+func (s *Source) requestArchive(ctx context.Context, address string) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
 	if err != nil {
 		return nil, err
 	}
 	resp, err := (&http.Client{Timeout: 3 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if len(via) > 5 || r.URL.Scheme != "https" {
+		if len(via) > 5 || r.URL.Scheme != "https" || r.URL.User != nil {
 			return http.ErrUseLastResponse
 		}
 		host := r.URL.Hostname()
-		if host != "github.com" && !strings.HasSuffix(host, ".githubusercontent.com") && !(s.Proxy && host == "gh-proxy.com") {
+		if r.URL.Host != req.URL.Host && host != "github.com" && !strings.HasSuffix(host, ".githubusercontent.com") {
 			return http.ErrUseLastResponse
 		}
 		return nil
@@ -150,10 +178,11 @@ func (s *Source) download(ctx context.Context) (io.ReadCloser, error) {
 	}
 	if resp.StatusCode != 200 || resp.ContentLength >= 0 && resp.ContentLength != s.Size {
 		resp.Body.Close()
-		return nil, errors.New("archive size mismatch")
+		return nil, errors.New("archive status or size mismatch")
 	}
 	return resp.Body, nil
 }
+
 func (s *Source) Prefetch(ctx context.Context) error {
 	root, err := os.UserCacheDir()
 	if err != nil {
@@ -163,22 +192,17 @@ func (s *Source) Prefetch(ctx context.Context) error {
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	src, err := s.download(ctx)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
 	f, err := os.CreateTemp(dir, "pending-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	n, copyErr := io.Copy(f, io.LimitReader(src, s.Size+1))
+	_, copyErr := s.tryArchive(ctx, f)
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if copyErr != nil || n != s.Size {
-		return errors.New("incomplete download")
+	if copyErr != nil {
+		return copyErr
 	}
 	target := filepath.Join(dir, "pending.tar.gz")
 	if err = os.Rename(f.Name(), target); err != nil {
@@ -196,7 +220,7 @@ func (s *Source) Open(ctx context.Context, url string) (io.ReadCloser, error) {
 			return f, nil
 		}
 	}
-	return s.download(ctx)
+	return s.tryArchive(ctx, nil)
 }
 func (s *Source) Clean() {
 	if s.cached != "" {

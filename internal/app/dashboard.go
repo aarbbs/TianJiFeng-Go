@@ -20,6 +20,7 @@ var sources = []string{"Windows", "Argus", "", "", "", "PawnIO + Windows"}
 type dashboard struct {
 	previewImage                                  *image.RGBA
 	rememberPawn                                  *ui.Signal[bool]
+	runAsAdmin, useNVML                           *ui.Signal[bool]
 	language, appearance                          *ui.Signal[int]
 	updates                                       *updateUI
 	kernel                                        *sensors.KernelSession
@@ -63,16 +64,22 @@ func gpuIndex(label string) int {
 }
 
 func newDashboard(c prefs.Settings, st status) *dashboard {
-	tab := 0
+	preview := st.Preview
+	st.Preview = nil
+	tab := builtinsTab
+	if c.Theme == prefs.Custom {
+		tab = mediaTab
+	}
 	if c.Sensors.Source == prefs.PawnIO && !c.RememberPawn {
-		tab = 3
+		tab = sensorsTab
 	}
 	port := c.Preferred
 	if port == "" {
 		port = tr(autoPort)
 	}
 	return &dashboard{
-		previewImage: st.Preview,
+		previewImage: preview,
+		runAsAdmin:   ui.NewSignal(c.RunAsAdmin), useNVML: ui.NewSignal(!c.Sensors.DisableNVML),
 		rememberPawn: ui.NewSignal(c.RememberPawn), language: ui.NewSignal(c.Language), appearance: ui.NewSignal(c.Appearance),
 		updates:     newUpdates(c.DisableUpdateChecks, c.Updates),
 		info:        ui.NewSignal(st),
@@ -96,11 +103,16 @@ func newDashboard(c prefs.Settings, st status) *dashboard {
 		source:      ui.NewSignal(sources[c.Sensors.Source]),
 		gpu:         ui.NewSignal(gpuLabel(c.Sensors.GPUIndex, st.Sample)),
 		notice:      ui.NewSignal(""),
-		bitmap:      ui.NewBitmap(st.Preview),
+		bitmap:      ui.NewBitmap(preview),
 		hasDecoder:  ui.NewSignal(media.DecoderPath() != ""),
 		profiles:    ui.NewSignalFunc([]prefs.Profile(nil), slices.Equal[[]prefs.Profile]),
 		profileName: ui.NewSignal(""),
 	}
+}
+
+func (d *dashboard) releasePreview() {
+	d.bitmap.Update(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+	d.previewImage = nil
 }
 
 func (d *dashboard) update(st status) {
@@ -143,12 +155,13 @@ func (d *dashboard) config() prefs.Settings {
 	}
 	return prefs.Settings{
 		Updates:      d.updates.options(),
+		RunAsAdmin:   d.runAsAdmin.Get(),
 		RememberPawn: d.rememberPawn.Get(), Language: d.language.Get(), Appearance: d.appearance.Get(),
 		DisableUpdateChecks: !d.updates.auto.Get(),
 		Theme:               d.theme.Get(), Rotation: d.rotation.Get() * 90, Brightness: int(d.brightness.Get()), Preferred: port,
 		Style:   prefs.Style{Palette: d.palette.Get(), Overlay: d.overlay.Get(), Placement: d.placement.Get(), HideSeconds: d.hideSeconds.Get()},
 		Media:   prefs.Media{File: d.media.Get(), Fit: d.fit.Get(), Rate: d.rate.Get(), Once: d.once.Get()},
-		Sensors: prefs.Sensors{Source: indexOf(sources, d.source.Get()), GPUIndex: gpuIndex(d.gpu.Get()), Interval: d.interval.Get()},
+		Sensors: prefs.Sensors{Source: indexOf(sources, d.source.Get()), GPUIndex: gpuIndex(d.gpu.Get()), Interval: d.interval.Get(), DisableNVML: !d.useNVML.Get()},
 		Quality: d.quality.Get(),
 	}
 }

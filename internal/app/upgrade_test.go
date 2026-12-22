@@ -56,7 +56,7 @@ func TestEnglishAppearance(t *testing.T) {
 	cfg := prefs.Settings{Brightness: 100, Language: 2}
 	d := newDashboard(cfg, status{Sample: m, Preview: render.New().Render(m, 0)})
 	d.change = func(c prefs.Settings) { cfg = c }
-	d.tab.Set(4)
+	d.tab.Set(systemTab)
 	tt := ui.NewTester(d.view, windowW, windowH)
 	tt.Advance(time.Second)
 	if !tt.HasText("Language & appearance") {
@@ -110,7 +110,7 @@ func TestUpdatesAndSensors(t *testing.T) {
 		t.Fatal("update preference")
 	}
 	d.updates.signed = &mygo.Update{}
-	d.updates.release.Set(updates.Release{Version: "0.6.0", Notes: "测试内容"})
+	d.updates.release.Set(updates.Release{Version: "1.0.0", Notes: "测试内容"})
 	tt.Advance(time.Second)
 	if err := tt.Click("查看更新内容"); err != nil {
 		t.Fatal(err)

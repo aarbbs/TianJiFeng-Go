@@ -90,9 +90,10 @@ func (d *dashboard) importTheme() {
 	d.hideSeconds.Set(c.Style.HideSeconds)
 	d.placement.Set(c.Style.Placement)
 	d.fit.Set(c.Media.Fit)
+	d.tab.Set(builtinsTab)
 	d.notice.Set(tr("主题已导入"))
 	if c.Theme == prefs.Custom {
-		d.tab.Set(1)
+		d.tab.Set(mediaTab)
 		d.notice.Set(tr("样式已导入，请检查本机媒体选择。"))
 	}
 }
@@ -112,6 +113,9 @@ func (d *dashboard) exportTheme() {
 }
 
 func (d *dashboard) exportPreview() {
+	if d.previewImage == nil {
+		return
+	}
 	// The native save dialog may dispatch another frame while open.
 	img := image.NewRGBA(d.previewImage.Bounds())
 	copy(img.Pix, d.previewImage.Pix)

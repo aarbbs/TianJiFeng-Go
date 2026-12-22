@@ -6,9 +6,10 @@ import (
 	"path/filepath"
 
 	"tianjifeng/internal/panel"
+	"tianjifeng/internal/updates"
 )
 
-const Version = "0.6.1"
+const Version = "0.7.0"
 
 // Persisted IDs remain stable across upgrades. ID 2 is retired in both sets.
 const (
@@ -34,18 +35,21 @@ type Settings struct {
 	Preferred                   string
 	DisableUpdateChecks         bool
 	RememberPawn                bool
+	RunAsAdmin                  bool
 	Language, Appearance        int
 }
 
 type UpdateOptions struct {
-	NoNotify, NoNotes     bool
-	Channel, Route        int
-	LastVersion, Notified string
+	NoNotify, NoNotes, NoStar bool
+	Proxy, LastStarDay        string
+	Channel, Route            int
+	LastVersion, Notified     string
 }
 
 func (c Settings) Valid() bool {
 	return c.Theme >= 0 && c.Theme <= Stripes && c.Theme != 2 && c.Rotation >= 0 && c.Rotation < 360 && c.Rotation%90 == 0 &&
-		c.Updates.Channel >= 0 && c.Updates.Channel <= 1 && c.Updates.Route >= 0 && c.Updates.Route <= 1 &&
+		c.Updates.Channel >= 0 && c.Updates.Channel <= 1 && c.Updates.Route >= 0 && c.Updates.Route <= updates.Automatic &&
+		(c.Updates.Proxy == "" || updates.ValidPrefix(c.Updates.Proxy)) &&
 		c.Brightness >= 10 && c.Brightness <= 100 && c.Style.Palette >= 0 && c.Style.Palette < 4 &&
 		c.Style.Overlay >= 0 && c.Style.Overlay <= 3 && c.Style.Placement >= 0 && c.Style.Placement <= 1 &&
 		c.Media.Fit >= 0 && c.Media.Fit <= 2 && c.Media.Rate >= 0 && c.Media.Rate <= 3 &&
@@ -125,4 +129,5 @@ func (m Media) FPS() int { return []int{5, 10, 15, 24}[m.Rate] }
 
 type Sensors struct {
 	Source, GPUIndex, Interval int
+	DisableNVML                bool
 }

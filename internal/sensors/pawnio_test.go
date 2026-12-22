@@ -1,11 +1,14 @@
 package sensors
 
 import (
-	"encoding/binary"
-	"golang.org/x/sys/windows"
+	"crypto/rand"
+	"encoding/hex"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestCPUReadings(t *testing.T) {
@@ -43,33 +46,59 @@ func TestCPUReadings(t *testing.T) {
 }
 
 func TestKernelPipe(t *testing.T) {
-	id := "aaaaaaaaaaaaaa120000000000000000"
+	var nonce [16]byte
+	rand.Read(nonce[:])
+	id := hex.EncodeToString(nonce[:])
 	h, err := windows.CreateNamedPipe(pipeName(id), windows.PIPE_ACCESS_INBOUND|windows.FILE_FLAG_FIRST_PIPE_INSTANCE,
 		windows.PIPE_TYPE_MESSAGE|windows.PIPE_READMODE_MESSAGE|windows.PIPE_NOWAIT|windows.PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 256, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	k := KernelSession{pipe: h, started: time.Now()}
+	events, err := newSampleEvents(id, false)
+	if err != nil {
+		windows.CloseHandle(h)
+		t.Fatal(err)
+	}
+	k := KernelSession{pipe: h, events: events, started: time.Now()}
 	defer k.Stop()
 	pipe, err := windows.CreateFile(pipeName(id), windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.SECURITY_SQOS_PRESENT|windows.SECURITY_ANONYMOUS, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer windows.CloseHandle(pipe)
-	var data [16]byte
-	binary.LittleEndian.PutUint32(data[:], 47)
-	binary.LittleEndian.PutUint32(data[4:], 62)
-	binary.LittleEndian.PutUint64(data[8:], uint64(time.Now().UnixMilli()))
-	var n uint32
-	if err = windows.WriteFile(pipe, data[:], &n, nil); err != nil {
+	parent, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(os.Getpid()))
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer windows.CloseHandle(parent)
+	reader, err := newSampleEvents(id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var samples atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer reader.close()
+		serveSamples(parent, pipe, reader, func() (int, int) {
+			samples.Add(1)
+			return 47, 62
+		})
+	}()
 	s := EmptySample(time.Now())
 	k.apply(&s)
 	if s.CPUTemp != 47 || s.CPUWatts != 62 || s.TemperatureSource != "PawnIO" {
-		t.Fatal(s)
+		t.Fatal(s, "samples", samples.Load(), "connected", k.connected)
 	}
 	k.Stop()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("idle reader failed to stop")
+	}
+	if samples.Load() != 1 {
+		t.Fatalf("got %d samples for one poll", samples.Load())
+	}
 	s = EmptySample(time.Now())
 	k.apply(&s)
 	if s.CPUTemp != missing || s.KernelInfo == "" {

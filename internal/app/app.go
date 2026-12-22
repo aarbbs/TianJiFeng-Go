@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/sys/windows"
 
 	"tianjifeng/internal/brand"
 	"tianjifeng/internal/prefs"
@@ -20,10 +21,16 @@ const appName = "天极风 Go"
 
 var previewCheck bool
 
-func ready() {
-	r := render.New()
+func ready(relaunched bool) {
 	path := prefs.Path()
 	cfg := prefs.Restore(path, prefs.Settings{Rotation: 270, Brightness: 100, Sensors: prefs.Sensors{Source: prefs.PawnIO}})
+	login := mygo.App.WasOpenedAtLogin()
+	quit, declined := requestElevation(cfg.RunAsAdmin && !previewCheck, windows.GetCurrentProcessToken().IsElevated(), relaunched, login, elevate)
+	if quit {
+		mygo.App.Quit()
+		return
+	}
+	r := render.New()
 	setLanguage(cfg.Language)
 	if previewCheck {
 		cfg.Theme = prefs.Dual
@@ -37,7 +44,7 @@ func ready() {
 		worker.open = nil
 	}
 	first := sensors.EmptySample(time.Now())
-	d := newDashboard(cfg, status{Sample: first, Preview: r.Render(first, 0)})
+	d := newDashboard(cfg, status{Sample: first, Preview: r.Base})
 	d.kernel = &worker.kernel
 	d.loadLibrary(prefs.LibraryPath())
 	ctx, cancel := context.WithCancel(context.Background())
@@ -64,13 +71,19 @@ func ready() {
 			tray.PopUpMenu()
 		})
 	}
-	d.updates.notifyDesktop = func(version string) {
+	d.updates.notifyDesktop = func(version string) bool {
 		if win == nil || win.IsFocused() {
-			return
+			return false
 		}
 		n := mygo.NewNotification(mygo.NotificationOptions{Title: tr(appName), Body: tr("发现 v") + version + tr("，请在系统设置中查看")})
-		n.OnClick(func() { show(); d.tab.Set(4); d.updates.showDetails(false) })
-		_ = n.Show()
+		n.OnClick(func() {
+			show()
+			d.tab.Set(systemTab)
+			if !d.updates.details.Peek() {
+				d.updates.showDetails(false)
+			}
+		})
+		return n.Show() == nil
 	}
 	d.login = ui.NewSignal(mygo.App.OpenAtLogin())
 	var cancelSave func()
@@ -92,8 +105,21 @@ func ready() {
 		}
 		cancelSave = ui.Current().After(600*time.Millisecond, flush)
 	}
-	hidden := tray != nil && mygo.App.WasOpenedAtLogin()
+	hidden := tray != nil && login
+	var displayed status
+	setVisible := func(visible bool) {
+		if visible == !hidden {
+			return
+		}
+		hidden = !visible
+		if hidden {
+			d.releasePreview()
+			displayed = status{}
+		}
+		latest(worker.visible, visible)
+	}
 	if hidden {
+		d.releasePreview()
 		latest(worker.visible, false)
 	}
 	d.request = func(a action) { worker.actions <- a }
@@ -103,12 +129,21 @@ func ready() {
 		TitleBarStyle: mygo.TitleBarHidden, MinWidth: minWindowW, MinHeight: minWindowH,
 		Content: ui.View(func() {
 			d.view()
+			latest(worker.details, d.tab.Peek() == sensorsTab)
+			ui.Watch(func() bool { return d.tab.Get() == sensorsTab }, func(details, _ bool) {
+				latest(worker.details, details)
+			})
 			ui.Watch(d.language.Get, func(v, _ int) {
 				if win != nil {
 					win.SetTitle(tr(appName))
 				}
 			})
-			d.resumeKernel()
+			if declined {
+				// A cancelled launch must not immediately trigger another UAC prompt.
+				d.notice.Set(tr("未获得管理员权限，本次以普通权限运行。"))
+			} else {
+				d.resumeKernel()
+			}
 			ui.Watch(d.login.Get, func(now, previous bool) {
 				if mygo.App.OpenAtLogin() == now {
 					return
@@ -121,7 +156,6 @@ func ready() {
 			c := ui.Current()
 			// Coalesce unpainted frames if the window is hidden or busy.
 			pending := make(chan status, 1)
-			var displayed status
 			worker.post = func(st status) {
 				select {
 				case old := <-pending:
@@ -132,6 +166,12 @@ func ready() {
 					pending <- st
 					c.Post(func() {
 						next := <-pending
+						if hidden {
+							if next.Completed {
+								d.busy.Set(false)
+							}
+							return
+						}
 						d.update(next)
 						worker.recycle(displayed)
 						displayed = next
@@ -150,10 +190,10 @@ func ready() {
 			}
 		})
 	}
-	win.OnHide(func() { latest(worker.visible, false) })
-	win.OnMinimize(func() { latest(worker.visible, false) })
-	win.OnShow(func() { latest(worker.visible, true) })
-	win.OnRestore(func() { latest(worker.visible, true) })
+	win.OnHide(func() { setVisible(false) })
+	win.OnMinimize(func() { setVisible(false) })
+	win.OnShow(func() { setVisible(true) })
+	win.OnRestore(func() { setVisible(true) })
 	mygo.Updater.ConfirmStart()
 	mygo.App.OnSecondInstance(func([]string, string) { show() })
 	mygo.App.OnWindowAllClosed(mygo.App.Quit)
@@ -183,10 +223,11 @@ func Run() {
 	if path := prefs.Path(); path != "" && !previewCheck {
 		mygo.App.SetWindowStateStore(prefs.WindowStore[mygo.WindowState]{Path: filepath.Join(filepath.Dir(path), "window-state.json")})
 	}
+	relaunched := waitForLauncher()
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
-	mygo.App.WhenReady(ready)
+	mygo.App.WhenReady(func() { ready(relaunched) })
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}

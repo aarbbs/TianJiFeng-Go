@@ -18,12 +18,53 @@ const KernelFlag = "--read-cpu-sensors"
 
 func pipeName(id string) *uint16 { return windows.StringToUTF16Ptr(`\\.\pipe\TianJiFeng-CPU-` + id) }
 
+// Auto-reset events carry no payload. Only the sample cadence is controlled
+// by the UI process. Readings still flow through the one-way pipe.
+type sampleEvents struct{ request, ready, stop windows.Handle }
+
+func newSampleEvents(id string, reader bool) (sampleEvents, error) {
+	event := func(suffix string, access uint32) (windows.Handle, error) {
+		name := windows.StringToUTF16Ptr(`Local\TianJiFeng-CPU-` + id + suffix)
+		if reader {
+			return windows.OpenEvent(access, false, name)
+		}
+		return windows.CreateEvent(nil, 0, 0, name)
+	}
+	var e sampleEvents
+	var err error
+	e.request, err = event("-request", windows.SYNCHRONIZE)
+	if err == nil {
+		e.ready, err = event("-ready", windows.EVENT_MODIFY_STATE)
+	}
+	if err == nil {
+		e.stop, err = event("-stop", windows.SYNCHRONIZE)
+	}
+	if err != nil {
+		e.close()
+	}
+	return e, err
+}
+
+func (e *sampleEvents) close() {
+	if e.request != 0 {
+		windows.CloseHandle(e.request)
+	}
+	if e.ready != 0 {
+		windows.CloseHandle(e.ready)
+	}
+	if e.stop != 0 {
+		windows.CloseHandle(e.stop)
+	}
+	*e = sampleEvents{}
+}
+
 // KernelSession runs only for an explicit request from the sensors page.
 // The pipe carries readings in one direction; the reader has no control API.
 type KernelSession struct {
 	direct         *pawnDevice
 	mu             sync.Mutex
 	pipe           windows.Handle
+	events         sampleEvents
 	connected      bool
 	started, last  time.Time
 	degrees, watts int
@@ -60,14 +101,22 @@ func (k *KernelSession) Start(ctx context.Context) error {
 	if err != nil {
 		return errors.New("无法创建采集通道")
 	}
+	events, err := newSampleEvents(id, false)
+	if err != nil {
+		windows.CloseHandle(h)
+		return errors.New("无法创建采集通道")
+	}
 	err = windows.ShellExecute(0, windows.StringToUTF16Ptr("runas"), windows.StringToUTF16Ptr(exe),
 		windows.StringToUTF16Ptr(KernelFlag+" "+id), nil, windows.SW_HIDE)
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if err != nil || ctx.Err() != nil {
 		windows.CloseHandle(h)
+		windows.SetEvent(events.stop)
+		events.close()
 		return errors.New("未获得本次采集授权")
 	}
+	k.events = events
 	k.pipe, k.started, k.last, k.connected = h, time.Now(), time.Time{}, false
 	return nil
 }
@@ -80,6 +129,10 @@ func (k *KernelSession) stop() {
 	if k.pipe != 0 {
 		windows.CloseHandle(k.pipe)
 		k.pipe = 0
+	}
+	if k.events.stop != 0 {
+		windows.SetEvent(k.events.stop)
+		k.events.close()
 	}
 }
 func (k *KernelSession) Stop() { k.mu.Lock(); defer k.mu.Unlock(); k.stop() }
@@ -101,6 +154,12 @@ func (k *KernelSession) apply(s *Sample) {
 		k.connected = err == nil || err == windows.ERROR_PIPE_CONNECTED
 	}
 	if k.connected {
+		if k.events.request != 0 {
+			windows.SetEvent(k.events.request)
+			// Keep a stalled driver off the UI and serial threads. The pipe
+			// remains nonblocking even if the helper exits during a sample.
+			windows.WaitForSingleObject(k.events.ready, 100)
+		}
 		for range 32 {
 			var data [16]byte
 			var n uint32
@@ -178,13 +237,26 @@ func RunKernelReader(id string) {
 	if err != nil || windows.QueryFullProcessImageName(parent, 0, &buf[0], &length) != nil || !strings.EqualFold(exe, windows.UTF16ToString(buf[:length])) {
 		return
 	}
+	events, err := newSampleEvents(id, true)
+	if err != nil {
+		return
+	}
+	defer events.close()
 	device, err := openPawn()
 	if err != nil {
 		return
 	}
 	defer device.close()
+	serveSamples(parent, pipe, events, device.sample)
+}
+
+func serveSamples(parent, pipe windows.Handle, events sampleEvents, sample func() (int, int)) {
+	wait := []windows.Handle{parent, events.stop, events.request}
 	for {
-		degrees, watts := device.sample()
+		if result, err := windows.WaitForMultipleObjects(wait, false, windows.INFINITE); err != nil || result != windows.WAIT_OBJECT_0+2 {
+			return
+		}
+		degrees, watts := sample()
 		var data [16]byte
 		binary.LittleEndian.PutUint32(data[:], uint32(degrees))
 		binary.LittleEndian.PutUint32(data[4:], uint32(watts))
@@ -193,7 +265,7 @@ func RunKernelReader(id string) {
 		if windows.WriteFile(pipe, data[:], &n, nil) != nil || n != 16 {
 			return
 		}
-		if result, err := windows.WaitForSingleObject(parent, 1000); err != nil || result != uint32(windows.WAIT_TIMEOUT) {
+		if windows.SetEvent(events.ready) != nil {
 			return
 		}
 	}

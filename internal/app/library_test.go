@@ -55,7 +55,7 @@ func TestLibraryAndMediaExclusion(t *testing.T) {
 	d.profileName.Set("相册")
 	tt.Advance(time.Second)
 	click("另存为")
-	click("表盘")
+	click("内置表盘")
 	click("负载条")
 	d.update(status{Sample: m, Preview: r.Compose(m, cfg, nil), Port: "COM7", Live: true})
 	tt.Advance(time.Second)

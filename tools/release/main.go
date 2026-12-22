@@ -17,27 +17,54 @@ import (
 	"strings"
 
 	"tianjifeng/internal/prefs"
-	"tianjifeng/internal/updates"
 )
 
 const (
-	exe     = "bin/windows-amd64/TianJiFeng-Go.exe"
+	exe     = "windows-amd64/TianJiFeng-Go.exe"
 	notices = "third_party/THIRD_PARTY_NOTICES.txt"
 )
 
 func main() {
-	repo := flag.String("repo", "", "GitHub releases repository (owner/name)")
-	pub := flag.String("public-key", "", "path to the MyGo update public key")
+	var o options
+	flag.StringVar(&o.mode, "mode", "", "menu, portable, standard, signed, offline, check")
+	flag.StringVar(&o.repo, "repo", "", "GitHub releases repository (owner/name)")
+	flag.StringVar(&o.publicKey, "public-key", "", "path to the MyGo update public key")
+	flag.StringVar(&o.mirror, "mirror", "", "optional HTTPS mirror base for signed archives")
 	flag.Parse()
-	if err := release(*repo, *pub); err != nil {
+	log.SetFlags(0)
+	if flag.NArg() != 0 {
+		log.Fatal("参数错误，请运行 build.cmd help 查看用法")
+	}
+	switch o.mode {
+	case "help", "-h", "--help":
+		printModes(os.Stdout)
+		fmt.Println("  build.cmd <模式名> [-repo OWNER/REPO] [-public-key FILE] [-mirror HTTPS_URL]")
+		return
+	case "menu":
+		mode, err := chooseMode(os.Stdin, os.Stdout)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if mode == "" {
+			return
+		}
+		o.mode = mode
+	}
+	if err := o.resolve(); err != nil {
 		log.Fatal(err)
+	}
+	if o.mode == "check" {
+		if err := checkProject(); err != nil {
+			log.Fatal("项目检查失败，", err)
+		}
+		return
+	}
+	if err := release(o); err != nil {
+		log.Fatal("打包失败，", err)
 	}
 }
 
-func release(repo, publicPath string) error {
-	if repo != "" && !updates.Configured(repo) {
-		return fmt.Errorf("invalid -repo, expected owner/name")
-	}
+func release(o options) error {
 	data, err := os.ReadFile("mygo.json")
 	if err != nil {
 		return err
@@ -50,12 +77,13 @@ func release(repo, publicPath string) error {
 		return fmt.Errorf("mygo.json version %q differs from prefs.Version %q", config.Version, prefs.Version)
 	}
 
-	dir := ""
-	if publicPath != "" {
-		if repo == "" || strings.TrimSpace(os.Getenv("MYGO_UPDATER_PRIVATE_KEY")) == "" {
-			return fmt.Errorf("signed releases need -repo and MYGO_UPDATER_PRIVATE_KEY")
+	dir, key := "", ""
+	if o.publicKey != "" {
+		key, err = o.signingKey()
+		if err != nil {
+			return err
 		}
-		pub, err := os.ReadFile(publicPath)
+		pub, err := os.ReadFile(o.publicKey)
 		if err != nil {
 			return err
 		}
@@ -64,43 +92,55 @@ func release(repo, publicPath string) error {
 			return err
 		}
 		defer os.RemoveAll(dir)
-		if err = stageSigned(dir, data, repo, strings.TrimSpace(string(pub))); err != nil {
+		if err = stageSigned(dir, data, o.repo, strings.TrimSpace(string(pub))); err != nil {
 			return err
 		}
 	}
-	output, err := filepath.Abs("bin")
+	output, err := filepath.Abs(filepath.Join("bin", o.mode))
 	if err != nil {
 		return err
 	}
-	cmd := buildCommand(dir, output, repo)
+	dist, err := filepath.Abs(filepath.Join("dist", o.mode))
+	if err != nil {
+		return err
+	}
+	if o.mode != "" {
+		fmt.Printf("\n正在构建天极风 Go v%s  ·  %s\n", prefs.Version, o.mode)
+		if o.repo != "" {
+			fmt.Println("更新仓库 ", o.repo)
+		}
+	}
+	cmd := o.buildCommand(dir, output, key)
 	if err := cmd.Run(); err != nil {
 		return err
 	}
-	if err := verify(exe); err != nil {
+	program := filepath.Join(output, exe)
+	if err := verify(program); err != nil {
 		return err
 	}
 
-	if err := os.MkdirAll("dist", 0755); err != nil {
+	if err := os.MkdirAll(dist, 0755); err != nil {
 		return err
 	}
 	base := "TianJiFeng-Go_" + prefs.Version + "_x64"
-	installer := "bin/windows-amd64/tianjifeng-go-setup-" + prefs.Version + "-amd64.exe"
-	if _, err := os.Stat(installer); err != nil {
-		return fmt.Errorf("NSIS installer unavailable: %w", err)
-	}
 	type artifact struct{ src, name string }
-	files := []artifact{
-		{exe, base + ".exe"}, {installer, base + "-setup.exe"},
+	files := []artifact{{program, base + ".exe"}}
+	if o.mode != "portable" {
+		installer := filepath.Join(filepath.Dir(program), "tianjifeng-go-setup-"+prefs.Version+"-amd64.exe")
+		if _, err := os.Stat(installer); err != nil {
+			return fmt.Errorf("NSIS installer unavailable: %w", err)
+		}
+		files = append(files, artifact{installer, base + "-setup.exe"})
 	}
-	if publicPath != "" {
+	if o.publicKey != "" {
 		for _, name := range []string{"update-windows-amd64.json", "tianjifeng-go-" + prefs.Version + "-windows-amd64.tar.gz"} {
-			files = append(files, artifact{filepath.Join(filepath.Dir(exe), name), name})
+			files = append(files, artifact{filepath.Join(filepath.Dir(program), name), name})
 		}
 	}
 	var sums strings.Builder
 	for _, artifact := range files {
 		sum := sha256.New()
-		err := publish(artifact.name, func(out io.Writer) error {
+		err := publish(dist, artifact.name, func(out io.Writer) error {
 			f, err := os.Open(artifact.src)
 			if err != nil {
 				return err
@@ -115,20 +155,30 @@ func release(repo, publicPath string) error {
 		fmt.Fprintf(&sums, "%x  %s\n", sum.Sum(nil), artifact.name)
 	}
 	fmt.Print(sums.String())
-	return publish("SHA256SUMS", func(w io.Writer) error {
+	if err := publish(dist, "SHA256SUMS", func(w io.Writer) error {
 		_, err := io.WriteString(w, sums.String())
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	fmt.Println("\n打包完成，文件位于", dist)
+	return nil
 }
 
-func buildCommand(dir, out, repo string) *exec.Cmd {
+func (o options) buildCommand(dir, out, key string) *exec.Cmd {
 	cmd := exec.Command("go", "tool", "mygo", "build", "-platform", "windows/amd64", "-o", out)
 	cmd.Dir = dir
-	ldflags := ""
-	if repo != "" {
-		ldflags = "-X tianjifeng/internal/updates.Repository=" + repo
+	if o.mode == "portable" {
+		cmd.Args = append(cmd.Args, "-skip-installer")
 	}
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-tags=mygo_nowebview -buildvcs=false", "MYGO_INSPECTOR=0", "MYGO_LDFLAGS="+ldflags)
+	ldflags := ""
+	if o.repo != "" {
+		ldflags = "-X tianjifeng/internal/updates.Repository=" + o.repo
+		if o.mirror != "" {
+			ldflags += " -X tianjifeng/internal/updates.Mirror=" + o.mirror
+		}
+	}
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-tags=mygo_nowebview -buildvcs=false", "MYGO_INSPECTOR=0", "MYGO_LDFLAGS="+ldflags, "MYGO_UPDATER_PRIVATE_KEY="+key)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd
 }
@@ -191,8 +241,8 @@ func verify(path string) error {
 	return nil
 }
 
-func publish(name string, write func(io.Writer) error) error {
-	f, err := os.CreateTemp("dist", ".release-*")
+func publish(dist, name string, write func(io.Writer) error) error {
+	f, err := os.CreateTemp(dist, ".release-*")
 	if err != nil {
 		return err
 	}
@@ -204,5 +254,5 @@ func publish(name string, write func(io.Writer) error) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), filepath.Join("dist", name))
+	return os.Rename(f.Name(), filepath.Join(dist, name))
 }

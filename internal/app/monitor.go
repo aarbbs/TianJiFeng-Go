@@ -32,7 +32,7 @@ func (d *dashboard) readings(name string, values func(sensors.Sample) string) {
 func (d *dashboard) sensorPane() {
 	pane(func() {
 		field(tr("数据源"), func() {
-			ui.Select(d.source, []string{sources[prefs.Auto], sources[prefs.PawnIO], sources[prefs.Argus]}).Label(tr("数据源")).Style(s.Grow(1))
+			stringDropdown(tr("数据源"), d.source, func() []string { return []string{sources[prefs.Auto], sources[prefs.PawnIO], sources[prefs.Argus]} }).Style(s.Grow(1), s.Width(0))
 		})
 		ui.Show(func() bool { return d.source.Get() == sources[prefs.PawnIO] }, d.kernelPane)
 		choice(tr("采样间隔"), d.interval, tr("1 秒"), tr("2 秒"), tr("5 秒"))
@@ -76,7 +76,11 @@ func (d *dashboard) sensorPane() {
 		rule()
 		ui.Column().Style(s.Gap(9)).Children(func() {
 			section(tr("监测显卡"))
-			ui.Select(d.gpu, func() []string {
+			toggle(tr("使用 NVIDIA NVML"), d.useNVML)
+			ui.Show(func() bool { return !d.useNVML.Get() }, func() {
+				ui.Text(tr("Windows 仅使用 WDDM，部分显卡读数可能不可用。")).Style(hint)
+			})
+			stringDropdown(tr("监测显卡"), d.gpu, func() []string {
 				m := d.info.Get().Sample
 				a := []string{gpuLabel(0, m)}
 				for i, name := range m.Adapters {
@@ -85,7 +89,7 @@ func (d *dashboard) sensorPane() {
 					}
 				}
 				return a
-			}).Label(tr("监测显卡")).Style(s.Width(s.Fill))
+			}).Style(s.Width(s.Fill))
 			model := func() string {
 				m := d.info.Get().Sample
 				if m.Adapter == "" {
@@ -143,7 +147,7 @@ func (d *dashboard) kernelPane() {
 		section(tr("CPU 内核传感器"))
 		ui.Show(func() bool { return !d.rememberPawn.Get() && !d.info.Get().Sample.KernelActive }, func() {
 			ui.Text(tr("授权后可读取 CPU 温度和功耗。也可以稍后在「传感器」中设置。")).Style(label)
-			ui.Button(tr("稍后设置，返回表盘")).OnClick(func() { d.tab.Set(0) })
+			button(tr("稍后设置，返回表盘")).OnClick(func() { d.tab.Set(builtinsTab) })
 		})
 		ui.Text(func() string {
 			v := state.Get()
@@ -160,7 +164,7 @@ func (d *dashboard) kernelPane() {
 		}).Style(hint)
 		ui.Row().Style(row).Children(func() {
 			ui.Show(func() bool { return state.Get().Supported }, func() {
-				ui.PrimaryButton(func() string {
+				primary(func() string {
 					v := state.Get()
 					if busy.Get() {
 						return tr("正在准备…")
@@ -218,7 +222,7 @@ func (d *dashboard) kernelPane() {
 				})
 			})
 			ui.Show(func() bool { v := state.Get(); return v.Supported && v.Driver && !v.Module }, func() {
-				ui.Button(tr("导入 ZIP")).Disabled(busy.Get).OnClick(func() {
+				button(tr("导入 ZIP")).Disabled(busy.Get).OnClick(func() {
 					paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: tr("选择官方 release_0_2_12.zip"), Filters: []mygo.FileFilter{{Name: tr("PawnIO 模块包"), Extensions: []string{"zip"}}}})
 					if err != nil || len(paths) == 0 {
 						return
@@ -230,7 +234,7 @@ func (d *dashboard) kernelPane() {
 					state.Set(sensors.InspectKernel())
 				})
 			})
-			ui.Button(tr("重新检测")).Disabled(busy.Get).OnClick(func() { state.Set(sensors.InspectKernel()) })
+			button(tr("重新检测")).Disabled(busy.Get).OnClick(func() { state.Set(sensors.InspectKernel()) })
 		})
 		ui.Show(func() bool { return state.Get().Module && state.Get().Driver }, func() {
 			toggle(tr("启动时自动请求采集权限"), d.rememberPawn)

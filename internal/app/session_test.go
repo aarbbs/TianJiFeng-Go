@@ -13,7 +13,66 @@ import (
 	"tianjifeng/internal/panel"
 	"tianjifeng/internal/prefs"
 	"tianjifeng/internal/render"
+	"tianjifeng/internal/sensors"
 )
+
+func TestTrayBuffersAndSampling(t *testing.T) {
+	cfg := prefs.Settings{Brightness: 100, Rotation: 90}
+	e := newEngine(render.New(), cfg)
+	s := session{engine: e, cfg: cfg, shown: true, polls: make(chan sensors.Request, 1)}
+	d := newDashboard(cfg, status{Preview: e.renderer.Base})
+	e.post = d.update
+	s.paint(false)
+	d.releasePreview()
+	if d.previewImage != nil || d.info.Peek().Preview != nil {
+		t.Fatal("UI retained preview")
+	}
+	spare := image.NewRGBA(e.renderer.Base.Bounds())
+	e.recycle(status{Preview: spare, reusable: true})
+	s.port = new(mockPanel)
+	s.setShown(false)
+	s.paint(true)
+	if s.hiddenFrame != spare || s.encoder.scratch == nil || d.previewImage != nil {
+		t.Fatal("tray did not reuse the detached frame")
+	}
+	s.syncSources(t.Context())
+	if req := <-s.polls; req.Pause || !req.BasicGPU {
+		t.Fatal("live dial lost sensor updates")
+	}
+	s.cfg.Theme = prefs.Overview
+	s.syncSources(t.Context())
+	if req := <-s.polls; req.Pause || req.BasicGPU {
+		t.Fatal("overview needs VRAM even in the tray")
+	}
+	s.cfg.Theme = prefs.Custom
+	s.cfg.Style.Overlay = 2
+	s.syncSources(t.Context())
+	if !(<-s.polls).Pause {
+		t.Fatal("clock overlay polled sensors in tray")
+	}
+	s.cfg.Style.Overlay = 3
+	s.syncSources(t.Context())
+	if (<-s.polls).Pause {
+		t.Fatal("load overlay lost sensors")
+	}
+	s.closePort()
+	s.syncSources(t.Context())
+	if !(<-s.polls).Pause || s.hiddenFrame != nil || s.encoder.scratch != nil {
+		t.Fatal("idle tray retained resources")
+	}
+	s.cfg = cfg
+	s.setShown(true)
+	s.syncSources(t.Context())
+	s.paint(false)
+	if (<-s.polls).Pause || d.previewImage == nil {
+		t.Fatal("preview did not resume")
+	}
+	s.inspectingGPU = true
+	s.syncSources(t.Context())
+	if req := <-s.polls; req.Pause || req.BasicGPU {
+		t.Fatal("sensors page did not request advanced readings")
+	}
+}
 
 func TestDialSwitchReusesFrames(t *testing.T) {
 	cfg := prefs.Settings{Brightness: 85}

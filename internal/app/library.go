@@ -58,8 +58,8 @@ func (d *dashboard) libraryPane() {
 		}
 		section(tr("保存当前画面"))
 		ui.Row().Style(row).Children(func() {
-			ui.TextInput(d.profileName).Placeholder(tr("输入方案名称")).Label(tr("方案名称")).Style(s.Grow(1), s.Width(0))
-			ui.PrimaryButton(tr("另存为")).Disabled(func() bool { return strings.TrimSpace(d.profileName.Get()) == "" }).OnClick(func() {
+			ui.TextInput(d.profileName).Placeholder(tr("输入方案名称")).Label(tr("方案名称")).Style(s.Grow(1), s.Width(0), s.Height(34), s.FontSize(13))
+			primary(tr("另存为")).Disabled(func() bool { return strings.TrimSpace(d.profileName.Get()) == "" }).OnClick(func() {
 				p := prefs.Snapshot(d.profileName.Peek(), d.config())
 				d.saveProfiles(append([]prefs.Profile{p}, d.profiles.Peek()...), tr("已保存「")+p.Name+tr("」"))
 			})
@@ -95,7 +95,7 @@ func (d *dashboard) profileRow(p prefs.Profile) {
 	}
 	ui.AlertDialog(updating, tr("更新方案"), tr("用当前画面覆盖「")+p.Name+tr("」？"), ui.AlertButton{Label: tr("取消")}, ui.AlertButton{Label: tr("确认更新"), Destructive: true, OnClick: func() { edit(false) }})
 	ui.AlertDialog(removing, tr("删除方案"), tr("删除「")+p.Name+tr("」？媒体原文件会保留。"), ui.AlertButton{Label: tr("取消")}, ui.AlertButton{Label: tr("确认删除"), Destructive: true, OnClick: func() { edit(true) }})
-	ui.Column().Style(s.Padding(12), s.Background(soft), s.Radius(12), s.Gap(9)).Children(func() {
+	ui.Column().Style(s.Padding(12), s.Background(soft), s.Radius(10), s.Gap(9)).Children(func() {
 		ui.Row().Style(row).Children(func() {
 			ui.Text(p.Name).Tooltip(p.Name).Style(strong, s.SingleLine(true), s.Width(0), s.Grow(1))
 			ui.Text(func() string {
@@ -111,10 +111,10 @@ func (d *dashboard) profileRow(p prefs.Profile) {
 		}
 		ui.Text(detail).Tooltip(detail).Style(hint, s.SingleLine(true))
 		ui.Row().Style(row).Children(func() {
-			ui.Button(tr("应用")).OnClick(func() { d.applyProfile(p) })
-			ui.Button(tr("更新")).OnClick(func() { updating.Set(true) })
+			button(tr("应用")).OnClick(func() { d.applyProfile(p) })
+			button(tr("更新")).OnClick(func() { updating.Set(true) })
 			ui.Spacer()
-			ui.Button(tr("删除")).OnClick(func() { removing.Set(true) })
+			button(tr("删除")).Style(s.TextColor(s.Palette.Danger)).OnClick(func() { removing.Set(true) })
 		})
 	})
 }

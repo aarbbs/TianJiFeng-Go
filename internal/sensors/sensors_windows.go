@@ -116,39 +116,48 @@ func (w *windowsStats) update(s *Sample) {
 
 // NVML is loaded from System32 only.
 type nvml struct {
+	dll                  *windows.DLL
 	device               uintptr
-	temp, load, shutdown *windows.LazyProc
+	temp, load, shutdown *windows.Proc
 	retry                time.Time
 	index                int
 	names                [prefs.MaxGPUs]string
-	power, mem           *windows.LazyProc
-	clock, fan           *windows.LazyProc
+	power, mem           *windows.Proc
+	clock, fan           *windows.Proc
 }
 
 func (n *nvml) init() {
-	n.retry = time.Now().Add(time.Minute)
-	dll := windows.NewLazySystemDLL("nvml.dll")
-	init := dll.NewProc("nvmlInit_v2")
-	get := dll.NewProc("nvmlDeviceGetHandleByIndex_v2")
-	temp := dll.NewProc("nvmlDeviceGetTemperature")
-	load := dll.NewProc("nvmlDeviceGetUtilizationRates")
-	shutdown := dll.NewProc("nvmlShutdown")
-	for _, p := range []*windows.LazyProc{init, get, temp, load, shutdown} {
-		if p.Find() != nil {
-			return
+	// Own one module reference and release it even on a failed probe.
+	defer func() {
+		if n.device == 0 {
+			n.close()
+			n.retry = time.Now().Add(time.Minute)
 		}
+	}()
+	h, err := windows.LoadLibraryEx("nvml.dll", 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+	if err != nil {
+		return
+	}
+	n.dll = &windows.DLL{Name: "nvml.dll", Handle: h}
+	init, _ := n.dll.FindProc("nvmlInit_v2")
+	get, _ := n.dll.FindProc("nvmlDeviceGetHandleByIndex_v2")
+	temp, _ := n.dll.FindProc("nvmlDeviceGetTemperature")
+	load, _ := n.dll.FindProc("nvmlDeviceGetUtilizationRates")
+	shutdown, _ := n.dll.FindProc("nvmlShutdown")
+	if init == nil || get == nil || temp == nil || load == nil || shutdown == nil {
+		return
 	}
 	if r, _, _ := init.Call(); r != 0 {
 		return
 	}
 	n.shutdown = shutdown
-	name := dll.NewProc("nvmlDeviceGetName")
+	name, _ := n.dll.FindProc("nvmlDeviceGetName")
 	for i := range n.names {
 		var h uintptr
 		if r, _, _ := get.Call(uintptr(i), uintptr(unsafe.Pointer(&h))); r != 0 {
 			break
 		}
-		if name.Find() == nil {
+		if name != nil {
 			var b [128]byte
 			if r, _, _ := name.Call(h, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b))); r == 0 {
 				n.names[i] = windows.ByteSliceToString(b[:])
@@ -158,10 +167,10 @@ func (n *nvml) init() {
 			n.device, n.temp, n.load = h, temp, load
 		}
 	}
-	n.power = dll.NewProc("nvmlDeviceGetPowerUsage")
-	n.mem = dll.NewProc("nvmlDeviceGetMemoryInfo")
-	n.clock = dll.NewProc("nvmlDeviceGetClockInfo")
-	n.fan = dll.NewProc("nvmlDeviceGetFanSpeed")
+	n.power, _ = n.dll.FindProc("nvmlDeviceGetPowerUsage")
+	n.mem, _ = n.dll.FindProc("nvmlDeviceGetMemoryInfo")
+	n.clock, _ = n.dll.FindProc("nvmlDeviceGetClockInfo")
+	n.fan, _ = n.dll.FindProc("nvmlDeviceGetFanSpeed")
 }
 
 func (n *nvml) update(s *Sample) {
@@ -175,23 +184,23 @@ func (n *nvml) update(s *Sample) {
 	}
 	s.Adapter = n.names[n.index]
 	var value uint32
-	if n.clock.Find() == nil {
+	if n.clock != nil {
 		if r, _, _ := n.clock.Call(n.device, 0, uintptr(unsafe.Pointer(&value))); r == 0 && value < 20000 {
 			s.GPUMHz = int(value)
 		}
 	}
-	if n.fan.Find() == nil {
+	if n.fan != nil {
 		if r, _, _ := n.fan.Call(n.device, uintptr(unsafe.Pointer(&value))); r == 0 && value <= 100 {
 			s.GPUFan = int(value)
 		}
 	}
-	if n.power.Find() == nil {
+	if n.power != nil {
 		if r, _, _ := n.power.Call(n.device, uintptr(unsafe.Pointer(&value))); r == 0 {
 			s.GPUWatts = int((value + 500) / 1000)
 		}
 	}
 	var mem struct{ Total, Free, Used uint64 }
-	if n.mem.Find() == nil {
+	if n.mem != nil {
 		if r, _, _ := n.mem.Call(n.device, uintptr(unsafe.Pointer(&mem))); r == 0 {
 			s.VRAMTotal = int(mem.Total >> 20)
 			s.VRAMUsed = int(mem.Used >> 20)
@@ -213,6 +222,9 @@ func (n *nvml) close() {
 	if n.shutdown != nil {
 		n.shutdown.Call()
 	}
+	if n.dll != nil {
+		n.dll.Release()
+	}
 	*n = nvml{index: n.index}
 }
 
@@ -221,18 +233,41 @@ type sensors struct {
 	gpu      nvml
 	adapters wddm
 	argus    argusClient
+	basicGPU bool
 }
 
-func (s *sensors) native(now time.Time, index int) Sample {
-	m := EmptySample(now)
+func (s *sensors) updateGPU(m *Sample, index int, disableNVML bool) {
+	s.adapters.discover(m.Time)
+	allowed := !disableNVML && s.adapters.needsNVML(index)
+	if !allowed || s.basicGPU {
+		// WDDM computes utilization from two samples. A missing first delta
+		// alone shouldn't load a driver DLL that can stay mapped until exit.
+		warm := !s.adapters.at.IsZero() && m.Time.Sub(s.adapters.at) < 10*time.Second &&
+			s.adapters.active == s.adapters.handles[index].LUID
+		s.adapters.extend(m, index)
+		if !allowed || (m.GPUTemp >= 0 && (m.GPU >= 0 || !warm)) {
+			s.gpu.close()
+			return
+		}
+	}
 	if index != s.gpu.index {
 		s.gpu.close()
 		s.gpu.index = index
 	}
-	s.gpu.update(&m)
-	s.adapters.extend(&m, index)
+	s.gpu.update(m)
+	s.adapters.extend(m, index)
+}
+
+func (s *sensors) native(now time.Time, c prefs.Sensors) Sample {
+	m := EmptySample(now)
+	s.updateGPU(&m, max(0, c.GPUIndex-1), c.DisableNVML)
 	s.windows.update(&m)
 	return m
+}
+
+func (s *sensors) closeGPU() {
+	s.gpu.close()
+	s.adapters.close()
 }
 
 func (s *sensors) poll(ctx context.Context, c prefs.Sensors) Sample {
@@ -245,30 +280,30 @@ func (s *sensors) poll(ctx context.Context, c prefs.Sensors) Sample {
 				m.TemperatureSource = "Argus"
 			}
 			if m.Adapter == "" && c.GPUIndex == 0 {
-				if s.gpu.index != 0 {
-					s.gpu.close()
-					s.gpu.index = 0
-				}
-				s.gpu.update(&m)
-				if m.GPUTemp >= 0 {
+				s.updateGPU(&m, 0, c.DisableNVML)
+				if m.Source == "Windows + NVML" {
 					m.Source = "Argus + NVML"
+				} else if m.Source == "Windows · WDDM" {
+					m.Source = "Argus + WDDM"
 				}
+			} else {
+				s.closeGPU()
 			}
 		}
 	} else {
 		s.argus.close()
 	}
 	if m.Time.IsZero() {
-		m = s.native(time.Now(), max(0, c.GPUIndex-1))
+		m = s.native(time.Now(), c)
 	}
 	return m
 }
 
-func (s *sensors) close() { s.argus.close(); s.gpu.close(); s.adapters.close() }
+func (s *sensors) close() { s.argus.close(); s.closeGPU() }
 
 type Request struct {
 	prefs.Sensors
-	Pause bool
+	Pause, BasicGPU bool
 }
 
 // Sensors are sampled independently. Slow or unavailable sources cannot
@@ -290,6 +325,7 @@ func Poll(ctx context.Context, requests <-chan Request, out chan Sample, reader 
 			tick = nil
 			continue
 		}
+		source.basicGPU = req.BasicGPU
 		m := source.poll(ctx, req.Sensors)
 		if req.Source == prefs.PawnIO {
 			reader.apply(&m)

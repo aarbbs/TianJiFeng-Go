@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"syscall"
 	"time"
 
 	"tianjifeng/internal/prefs"
@@ -31,7 +30,6 @@ func (a *argusClient) open() error {
 		return err
 	}
 	cmd := exec.Command(path, "--mcp")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -41,7 +39,7 @@ func (a *argusClient) open() error {
 		in.Close()
 		return err
 	}
-	if err = cmd.Start(); err != nil {
+	if err = winpath.StartTool(cmd); err != nil {
 		in.Close()
 		out.Close()
 		return err

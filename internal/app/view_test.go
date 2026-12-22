@@ -139,6 +139,35 @@ func TestFollowWindowsAndResize(t *testing.T) {
 		tt.SetDark(false)
 	}
 }
+
+func TestMonitorSourceWraps(t *testing.T) {
+	m := sensors.Sample{CPU: 7, GPU: 7, CPUTemp: 40, GPUTemp: 49, Memory: 47, Time: time.Date(2026, 12, 22, 2, 56, 57, 0, time.UTC), Source: "Windows + NVML"}
+	d := newDashboard(prefs.Settings{Rotation: 270, Brightness: 100}, status{Port: "COM3", Sample: m, Preview: render.New().Render(m, 0)})
+	d.hide = func() {}
+	tt := ui.NewTester(d.view, 1418, 1015)
+	tt.Advance(time.Second)
+	wide, ok := tt.Find(m.Source)
+	if !ok {
+		t.Fatal("missing monitor source")
+	}
+	tt.Resize(minWindowW, minWindowH)
+	tt.Advance(time.Second)
+	title, _ := tt.Find("实时监测")
+	narrow, ok := tt.Find(m.Source)
+	if !ok || narrow.Y < title.Y+title.H || narrow.W < wide.W {
+		t.Fatalf("source should move below the title without shrinking: wide=%v narrow=%v", wide, narrow)
+	}
+
+	m.Source = "Windows · WDDM + PawnIO"
+	d.info.Set(status{Port: "COM3", Sample: m})
+	tt.Advance(time.Second)
+	long, ok := tt.Find(m.Source)
+	cpu, _ := tt.Find("CPU 温度")
+	if !ok || long.H <= narrow.H || long.Y+long.H > cpu.Y {
+		t.Fatalf("long source should wrap above readings: source=%v cpu=%v", long, cpu)
+	}
+}
+
 func TestDecoderGuidanceAndActivation(t *testing.T) {
 	r := render.New()
 	m := sensors.EmptySample(time.Now())

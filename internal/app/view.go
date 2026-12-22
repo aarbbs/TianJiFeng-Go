@@ -15,12 +15,21 @@ import (
 )
 
 const (
+	builtinsTab = iota
+	mediaTab
+	profilesTab
+	sensorsTab
+	systemTab
+)
+
+const (
 	windowW, windowH       = 1080, 702
 	minWindowW, minWindowH = 860, 554
 )
 
 func (d *dashboard) view() {
 	followWindows(d.appearance, d.ctx != nil)
+	toastViewport()
 	d.watchUpdates()
 	// The worker already has the initial configuration. Only send edits.
 	last := ui.Untrack(d.config)
@@ -62,21 +71,12 @@ func (d *dashboard) layout() {
 		From: tone("#E6F4F1", "#142728"), To: tone("#EBEDF8", "#191E2D"), Angle: 132,
 	})).Children(func() {
 		d.header()
-		ui.Row().Style(s.Grow(1), s.Height(0), s.Padding(0, 14, 14, 0), s.Align(s.Stretch)).Children(func() {
+		ui.Row().Style(s.Grow(1), s.Height(0), s.Align(s.Stretch)).Children(func() {
 			d.sidebar()
-			ui.Row().Style(s.Width(0), s.Grow(1), s.Align(s.Stretch), s.Radius(18), s.Background(surface), s.Padding(7), s.Shadow(s.BoxShadow{Y: 3, Blur: 14, Color: s.Hex("#182C4110")})).Children(func() {
-				ui.Show(func() bool { return d.tab.Get() != 4 }, d.preview)
-				ui.Column().Style(s.Dynamic(func() s.Attr {
-					if d.tab.Get() == 4 {
-						pad := max(8, (size.Get().Width*0.82-760)/2)
-						return s.Of(s.Grow(1), s.Width(0), s.Padding(0, pad))
-					}
-					return s.Of(s.Width(min(480, max(344, size.Get().Width*0.358))), s.Padding(0, 4, 0, 8))
-				})).Children(func() {
-					d.editor()
-					ui.Show(func() bool { return d.tab.Get() == 4 && d.notice.Get() != "" }, func() {
-						ui.Text(d.notice.Get).Style(hint, s.Padding(8, 14))
-					})
+			ui.Show(func() bool { return d.tab.Get() == systemTab }, d.systemPane, func() {
+				ui.Row().Style(s.Width(0), s.Grow(1), s.Align(s.Stretch), s.Radius(18), s.Background(surface), s.Margin(0, 14, 14, 0), s.Padding(7), s.Shadow(s.BoxShadow{Y: 3, Blur: 14, Color: s.Hex("#182C4110")})).Children(func() {
+					d.preview()
+					ui.Column().Style(s.Width(func() float32 { return min(480, max(344, size.Get().Width*0.358)) }), s.Padding(0, 4, 0, 8)).Children(d.editor)
 				})
 			})
 		})
@@ -92,41 +92,51 @@ func (d *dashboard) header() {
 		ui.Image(ui.NewBitmap(brand.Icon(72))).Style(s.Width(32), s.Height(32))
 		ui.Text(tr(appName)).Style(s.FontSize(18), s.FontWeight(s.Bold))
 		ui.Show(func() bool { return d.updates.release.Get().Version != "" }, func() {
-			ui.Button(func() string { return tr("新版本 ") + d.updates.release.Get().Version }).OnClick(func() { d.tab.Set(4); d.updates.showDetails(false) }).Style(s.TextColor(accent))
+			button(func() string { return tr("新版本 ") + d.updates.release.Get().Version }).OnClick(func() { d.tab.Set(systemTab); d.updates.showDetails(false) }).Style(s.TextColor(accent))
 		}, func() { ui.Text("v" + prefs.Version).Style(hint) })
 		ui.Spacer()
 		icon(displayIcon, 17).Style(s.TextColor(quiet))
 		ui.Text(tr("承影  ·  4 英寸")).Style(label)
-		ui.Select(d.port, func() []string {
+		stringDropdown(tr("设备端口"), d.port, func() []string {
 			ports := []string{tr(autoPort)}
 			if list := d.info.Get().Ports; list != "" {
 				ports = append(ports, strings.Split(list, "\n")...)
 			}
 			return ports
-		}).Label(tr("设备端口")).Style(s.Width(116)).Disabled(func() bool { return d.busy.Get() || d.info.Get().Live })
+		}).Style(s.Width(126)).Disabled(func() bool { return d.busy.Get() || d.info.Get().Live })
 		iconButton(tr("重新检测"), refreshIcon, func() { d.do(rescan) }).Disabled(func() bool { return d.busy.Get() || d.info.Get().Live })
 	})
 }
 
 func (d *dashboard) sidebar() {
 	size := ui.Current().Size()
-	ui.Column().Style(s.Width(func() float32 { return min(210, max(158, size.Get().Width*.174)) }), s.Padding(8, 12, 0, 12), s.Gap(4)).Children(func() {
-		for i, name := range []string{tr("表盘"), tr("媒体"), tr("我的方案"), tr("传感器"), tr("系统")} {
-			ui.ButtonBase().Label(name).OnClick(func() { d.tab.Set(i) }).Style(row, s.Direction(s.Horizontal), s.Justify(s.Start), s.Gap(13), s.Height(39), s.Padding(0, 18), s.Radius(10), s.FontSize(15), s.Dynamic(func() s.Attr {
-				if d.tab.Get() == i {
+	ui.Column().Style(s.Width(func() float32 { return min(210, max(158, size.Get().Width*.174)) }), s.Padding(8, 12, 14, 12), s.Gap(4)).Children(func() {
+		for _, item := range []struct {
+			tab   int
+			name  string
+			glyph *ui.SVG
+		}{{builtinsTab, tr("表盘"), gaugeIcon}, {sensorsTab, tr("传感器"), pulseIcon}, {systemTab, tr("系统"), settingsIcon}} {
+			ui.ButtonBase().Label(item.name).OnClick(func() {
+				if item.tab == builtinsTab && d.tab.Peek() > profilesTab && d.theme.Peek() == prefs.Custom {
+					d.tab.Set(mediaTab)
+					return
+				}
+				d.tab.Set(item.tab)
+			}).Style(row, s.Direction(s.Horizontal), s.Justify(s.Start), s.Cursor(s.CursorPointer), s.Pressed(s.Background(selected)), s.Gap(13), s.Height(39), s.Padding(0, 18), s.Radius(10), s.FontSize(15), s.Dynamic(func() s.Attr {
+				if d.tab.Get() == item.tab || item.tab == builtinsTab && d.tab.Get() <= profilesTab {
 					return s.Of(s.Background(surface), s.TextColor(accent), s.FontWeight(s.Semibold), s.Shadow(s.BoxShadow{Y: 2, Blur: 5, Color: s.Hex("#1728470D")}))
 				}
 				return s.Of(s.TextColor(quiet), hover)
 			})).Children(func() {
-				icon([]*ui.SVG{gaugeIcon, photoIcon, layersIcon, pulseIcon, settingsIcon}[i], 19)
-				ui.Text(name)
+				icon(item.glyph, 19)
+				ui.Text(item.name)
 			})
 		}
 		ui.Spacer()
 		d.monitor()
 		if d.hide != nil {
 			rule()
-			ui.ButtonBase().Label(tr("收起到托盘")).OnClick(d.hide).Style(row, s.Direction(s.Horizontal), s.Justify(s.Start), s.Height(38), s.Padding(0, 16), s.Radius(8), s.TextColor(quiet), s.FontSize(13), hover).Children(func() {
+			ui.ButtonBase().Label(tr("收起到托盘")).OnClick(d.hide).Style(row, s.Direction(s.Horizontal), s.Justify(s.Start), s.Cursor(s.CursorPointer), s.Pressed(s.Background(selected)), s.Height(38), s.Padding(0, 16), s.Radius(8), s.TextColor(quiet), s.FontSize(13), hover).Children(func() {
 				icon(trayIcon, 16)
 				ui.Text(tr("收起到托盘"))
 			})
@@ -136,11 +146,10 @@ func (d *dashboard) sidebar() {
 
 func (d *dashboard) monitor() {
 	ui.Column().Style(s.Padding(10, 10, 18, 10), s.Gap(14)).Children(func() {
-		ui.Row().Style(row, s.Gap(6)).Children(func() {
-			ui.Text(tr("实时监测")).Style(strong)
-			ui.Spacer()
+		ui.Row().Style(row, s.Wrap(true), s.Justify(s.SpaceBetween), s.GapX(8), s.GapY(3)).Children(func() {
+			ui.Text(tr("实时监测")).Style(strong, s.NoShrink(true), s.SingleLine(true))
 			source := func() string { return tr(d.info.Get().Sample.Source) }
-			ui.Text(source).Tooltip(source).Style(hint, s.SingleLine(true), s.Shrink(1))
+			ui.Text(source).Tooltip(source).Style(hint, s.MaxWidth(s.Fill))
 		})
 		for i := range 3 {
 			isTemp := func() bool { m := d.info.Get().Sample; return i == 0 && m.CPUTemp >= 0 || i == 1 && m.GPUTemp >= 0 }
@@ -290,7 +299,7 @@ func (d *dashboard) footer() {
 			})
 			ui.Text(d.message).Tooltip(d.message).Style(hint, s.SingleLine(true))
 		})
-		ui.PrimaryButton(func() string {
+		primary(func() string {
 			if d.info.Get().Live {
 				return tr("停止推屏")
 			}

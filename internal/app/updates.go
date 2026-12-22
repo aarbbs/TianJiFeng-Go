@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"tianjifeng/internal/prefs"
@@ -25,11 +24,14 @@ func (u *updateUI) say(prefix string) { u.message.Set(updateMessage{prefix: pref
 
 type updateUI struct {
 	current             *ui.Signal[bool]
+	inApp               bool
+	star                *ui.Signal[bool]
+	proxy, lastStarDay  *ui.Signal[string]
 	notify, notes       *ui.Signal[bool]
 	channel, route      *ui.Signal[int]
 	seen, notified      *ui.Signal[string]
 	source              *updates.Source
-	notifyDesktop       func(string)
+	notifyDesktop       func(string) bool
 	auto, busy, details *ui.Signal[bool]
 	message             *ui.Signal[updateMessage]
 	release             *ui.Signal[updates.Release]
@@ -42,12 +44,34 @@ func newUpdates(disabled bool, opt prefs.UpdateOptions) *updateUI {
 	if !updates.Configured(updates.Repository) {
 		message = updateMessage{prefix: "此构建未指定更新仓库，不会联网检查。"}
 	}
-	return &updateUI{auto: ui.NewSignal(!disabled), busy: ui.NewSignal(false), details: ui.NewSignal(false), current: ui.NewSignal(false),
-		notify: ui.NewSignal(!opt.NoNotify), notes: ui.NewSignal(!opt.NoNotes), channel: ui.NewSignal(opt.Channel), route: ui.NewSignal(opt.Route),
-		seen: ui.NewSignal(opt.LastVersion), notified: ui.NewSignal(opt.Notified), message: ui.NewSignal(message), release: ui.NewSignal(updates.Release{})}
+	return &updateUI{
+		inApp:       canInstall(),
+		star:        ui.NewSignal(!opt.NoStar),
+		lastStarDay: ui.NewSignal(opt.LastStarDay),
+		proxy:       ui.NewSignal(opt.Proxy),
+		auto:        ui.NewSignal(!disabled),
+		busy:        ui.NewSignal(false),
+		details:     ui.NewSignal(false),
+		current:     ui.NewSignal(false),
+		notify:      ui.NewSignal(!opt.NoNotify),
+		notes:       ui.NewSignal(!opt.NoNotes),
+		channel:     ui.NewSignal(opt.Channel),
+		route:       ui.NewSignal(opt.Route),
+		seen:        ui.NewSignal(opt.LastVersion),
+		notified:    ui.NewSignal(opt.Notified),
+		message:     ui.NewSignal(message),
+		release:     ui.NewSignal(updates.Release{}),
+	}
 }
 
-func (u *updateUI) showDetails(current bool) { u.current.Set(current); u.details.Set(true) }
+func (u *updateUI) showDetails(current bool) {
+	if !current && u.release.Peek().Version == "" {
+		return
+	}
+	u.current.Set(current)
+	u.details.Set(true)
+}
+
 func (u *updateUI) shown() updates.Release {
 	if u.current.Get() {
 		return updates.Release{}
@@ -56,7 +80,11 @@ func (u *updateUI) shown() updates.Release {
 }
 
 func (u *updateUI) options() prefs.UpdateOptions {
-	return prefs.UpdateOptions{NoNotify: !u.notify.Get(), NoNotes: !u.notes.Get(), Channel: u.channel.Get(), Route: u.route.Get(), LastVersion: u.seen.Get(), Notified: u.notified.Get()}
+	return prefs.UpdateOptions{
+		NoNotify: !u.notify.Get(), NoNotes: !u.notes.Get(), NoStar: !u.star.Get(),
+		Channel: u.channel.Get(), Route: u.route.Get(), Proxy: u.proxy.Get(),
+		LastVersion: u.seen.Get(), Notified: u.notified.Get(), LastStarDay: u.lastStarDay.Get(),
+	}
 }
 
 // The standalone download has a versioned file name and no install manifest.
@@ -69,9 +97,13 @@ func installed(exe string) bool {
 	return err == nil && strings.TrimSpace(string(contents)) == "TianJiFeng-Go.exe"
 }
 
-func checkRelease(ctx context.Context, source *updates.Source, beta bool) (updates.Release, *mygo.Update, error) {
+func canInstall() bool {
 	exe, _ := os.Executable()
-	if installed(exe) && mygo.Updater.Enabled() {
+	return installed(exe) && mygo.Updater.Enabled()
+}
+
+func checkRelease(ctx context.Context, source *updates.Source, beta bool) (updates.Release, *mygo.Update, error) {
+	if canInstall() {
 		mygo.Updater.SetSource(source)
 		mygo.Updater.SetPrereleases(beta)
 		up, err := mygo.Updater.Check(ctx)
@@ -93,14 +125,15 @@ func (d *dashboard) watchUpdates() {
 		return
 	}
 	c := ui.Current()
+	u.watchStar()
 	c.After(time.Second, func() {
 		old := u.seen.Peek()
 		if old != "" && mygo.CompareUpdateVersions(prefs.Version, old) > 0 {
 			if u.notes.Peek() {
-				d.tab.Set(4)
+				d.tab.Set(systemTab)
 				u.showDetails(true)
 			} else {
-				d.notice.Set(tr("更新完成"))
+				c.Toast(tr("更新完成"))
 			}
 		}
 		u.seen.Set(prefs.Version)
@@ -115,18 +148,23 @@ func (d *dashboard) watchUpdates() {
 			cancelTimer = c.After(delay, func() { u.check() })
 		}
 	}
+	type selection struct {
+		channel, route int
+		proxy          string
+	}
+	selected := func() selection { return selection{u.channel.Get(), u.route.Get(), u.proxy.Get()} }
 	u.check = func() {
 		if u.busy.Peek() {
 			return
 		}
 		u.busy.Set(true)
 		u.say("正在检查更新…")
-		beta := u.channel.Peek() == 1
-		source := &updates.Source{Repo: updates.Repository, Proxy: u.route.Peek() == 1}
+		choice := ui.Untrack(selected)
+		source := &updates.Source{Repo: updates.Repository, Route: choice.route, Proxy: choice.proxy}
 		go func() {
 			ctx, cancel := context.WithTimeout(d.ctx, 4*time.Minute)
 			defer cancel()
-			rel, up, err := checkRelease(ctx, source, beta)
+			rel, up, err := checkRelease(ctx, source, choice.channel == 1)
 			cached := false
 			if err == nil && up != nil {
 				c.Post(func() { u.say("发现新版本，正在下载…") })
@@ -137,7 +175,7 @@ func (d *dashboard) watchUpdates() {
 			}
 			c.Post(func() {
 				u.busy.Set(false)
-				if beta != (u.channel.Peek() == 1) || source.Proxy != (u.route.Peek() == 1) {
+				if choice != ui.Untrack(selected) {
 					source.Clean()
 					schedule(time.Minute)
 					return
@@ -153,21 +191,22 @@ func (d *dashboard) watchUpdates() {
 				u.release.Set(rel)
 				switch {
 				case rel.Version == "":
-					u.details.Set(false)
+					if !u.current.Peek() {
+						u.details.Set(false)
+					}
 					u.message.Set(updateMessage{"已是最新版本 · GitHub · ", time.Now().Format("01-02 15:04"), ""})
 				case cached:
 					u.message.Set(updateMessage{"已下载 v", rel.Version, "，确认后验签并安装。"})
 				case up != nil:
-					u.message.Set(updateMessage{"发现 v", rel.Version, "，安装前将验证发布签名。"})
+					u.message.Set(updateMessage{"发现 v", rel.Version, "，后台下载失败。确认后将重新下载并验签。"})
 				default:
 					u.message.Set(updateMessage{"发现 v", rel.Version, "，请前往发布页下载。"})
 				}
 				if changed && rel.Version != "" {
 					d.notice.Set(tr("发现 v") + rel.Version + tr("，请在系统设置中查看"))
-					if u.notify.Peek() && u.notified.Peek() != rel.Version && u.notifyDesktop != nil {
-						u.notifyDesktop(rel.Version)
-						u.notified.Set(rel.Version)
-					}
+				}
+				if rel.Version != "" && u.notify.Peek() && u.notified.Peek() != rel.Version && u.notifyDesktop != nil && u.notifyDesktop(rel.Version) {
+					u.notified.Set(rel.Version)
 				}
 				schedule(24 * time.Hour)
 			})
@@ -215,84 +254,24 @@ func (d *dashboard) watchUpdates() {
 			})
 		}()
 	}
-	schedule(time.Minute)
 	ui.Watch(u.auto.Get, func(bool, bool) { schedule(time.Minute) })
-	ui.Watch(func() [2]int { return [2]int{u.channel.Get(), u.route.Get()} }, func(v, old [2]int) {
-		if v == old {
+	previous := ui.Untrack(selected)
+	ui.Watch(selected, func(v, _ selection) {
+		if v == previous {
 			return
 		}
+		previous = v
+		if u.source != nil {
+			u.source.Clean()
+			u.source = nil
+		}
 		u.release.Set(updates.Release{})
-		u.details.Set(false)
+		if !u.current.Peek() {
+			u.details.Set(false)
+		}
 		u.signed = nil
 		u.say("尚未检查")
 		schedule(time.Minute)
-	})
-}
-
-func (d *dashboard) updatePane() {
-	u := d.updates
-	ui.Column().Style(s.Gap(8)).Children(func() {
-		ui.Row().Style(row).Children(func() {
-			section(tr("软件更新"))
-			ui.Text("v" + prefs.Version).Style(hint)
-			ui.Spacer()
-			if updates.Configured(updates.Repository) {
-				ui.Button(tr("检查更新")).Disabled(u.busy.Get).OnClick(func() {
-					if u.check != nil {
-						u.check()
-					}
-				})
-			}
-		})
-		ui.Text(func() string { return u.message.Get().text() }).Style(hint)
-		if !updates.Configured(updates.Repository) {
-			return
-		}
-		toggle(tr("自动检查更新"), u.auto)
-		toggle(tr("有新版时发送通知"), u.notify)
-		toggle(tr("升级后显示更新内容"), u.notes)
-		choice(tr("通道"), u.channel, tr("稳定版"), tr("含测试版"))
-		if exe, _ := os.Executable(); installed(exe) {
-			choice(tr("下载线路"), u.route, "GitHub", "gh-proxy.com")
-			ui.Show(func() bool { return u.route.Get() == 1 }, func() {
-				ui.Text(tr("第三方代理可见 IP 和文件名。更新包安装前必须通过签名验证。")).Style(hint)
-			})
-		}
-		ui.Button(tr("查看本版本更新")).OnClick(func() { u.showDetails(true) })
-		ui.Show(func() bool { return u.release.Get().Version != "" }, func() {
-			ui.Button(tr("查看更新内容")).Disabled(u.busy.Get).OnClick(func() { u.showDetails(false) })
-		})
-		ui.Dialog(u.details, func(box ui.Element) {
-			box.Style(s.Width(540), s.Height(375), s.Gap(12))
-			ui.Text(func() string { return tr("天极风 Go  v") + displayVersion(u.shown()) }).Style(strong)
-			ui.ScrollView().Style(s.Height(0), s.Grow(1)).Children(func() {
-				ui.Text(func() string {
-					if u.shown().Version == "" {
-						return tr("新增 PawnIO 授权引导，扩展系统设置页面，减少表盘切换时的 USB 扫描。关闭主窗口后继续在托盘推屏。")
-					}
-					notes := []rune(strings.TrimSpace(u.release.Get().Notes))
-					if len(notes) == 0 {
-						return tr("发布者未提供更新说明。")
-					}
-					if len(notes) > 5000 {
-						return string(notes[:5000]) + "…"
-					}
-					return string(notes)
-				})
-			})
-			ui.Row().Style(row).Children(func() {
-				ui.Button(tr("稍后")).OnClick(func() { u.details.Set(false) })
-				ui.Spacer()
-				ui.Button(tr("前往发布页")).OnClick(func() {
-					if p := updates.Page(updates.Repository, "v"+displayVersion(u.shown())); p != "" {
-						mygo.Shell.OpenExternal(p)
-					}
-				})
-				if u.signed != nil && !u.current.Peek() {
-					ui.PrimaryButton(tr("验证并重启更新")).Disabled(u.busy.Get).OnClick(func() { u.install() })
-				}
-			})
-		})
 	})
 }
 

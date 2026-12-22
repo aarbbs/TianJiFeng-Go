@@ -43,6 +43,7 @@ type engine struct {
 	actions   chan action
 	changes   chan prefs.Settings
 	visible   chan bool
+	details   chan bool
 	post      func(status)
 	scan      func() ([]panel.Device, error)
 	open      func(string) (io.WriteCloser, error)
@@ -51,7 +52,7 @@ type engine struct {
 
 func newEngine(r *render.Renderer, cfg prefs.Settings) *engine {
 	return &engine{renderer: r, recycled: make(chan *image.RGBA, 1), initial: cfg, autoStart: true, actions: make(chan action, 1), changes: make(chan prefs.Settings, 1),
-		visible: make(chan bool, 1), scan: panel.Discover, open: panel.Connect, log: eventLog{dir: logDirectory()}}
+		visible: make(chan bool, 1), details: make(chan bool, 1), scan: panel.Discover, open: panel.Connect, log: eventLog{dir: logDirectory()}}
 }
 
 // Only return owned previews after Bitmap.Update detaches them.
@@ -103,6 +104,7 @@ type session struct {
 	port          io.WriteCloser
 	identity      string
 	wanted, shown bool
+	inspectingGPU bool
 	media         media.Player
 
 	polls     chan sensors.Request
@@ -122,6 +124,8 @@ func (s *session) closePort() {
 		s.record("停止推屏")
 	}
 	s.st.Live = false
+	s.hiddenFrame = nil
+	s.encoder = encoder{}
 }
 
 func (s *session) lost() {
@@ -188,7 +192,14 @@ func (s *session) discover() {
 
 func (s *session) syncSources(ctx context.Context) {
 	pause := !s.shown && s.port == nil
-	req := sensors.Request{Sensors: s.cfg.Sensors, Pause: pause}
+	// A plain media frame or clock overlay has no sensor consumers in the tray.
+	mediaOnly := s.cfg.Theme == prefs.Custom && (s.cfg.Style.Overlay == 0 || s.cfg.Style.Overlay == 2)
+	// Only the sensors page and overview dial display advanced GPU metrics.
+	req := sensors.Request{
+		Sensors:  s.cfg.Sensors,
+		Pause:    pause || (!s.shown && mediaOnly),
+		BasicGPU: s.cfg.Theme != prefs.Overview && !(s.shown && s.inspectingGPU),
+	}
 	if !s.polling || req != s.lastPoll {
 		latest(s.polls, req)
 		s.lastPoll = req
@@ -212,7 +223,7 @@ func (s *session) syncSources(ctx context.Context) {
 }
 
 func (s *session) paint(send bool) {
-	if !s.shown && s.port == nil {
+	if !s.shown && (s.port == nil || !send) {
 		return
 	}
 	m := s.st.Sample
@@ -261,9 +272,33 @@ func (s *session) paint(send bool) {
 	}
 }
 
+func (s *session) setShown(shown bool) {
+	s.shown = shown
+	if shown {
+		s.hiddenFrame = nil
+		return
+	}
+	select {
+	case spare := <-s.recycled:
+		if s.port != nil && (s.cfg.Theme != prefs.Custom || s.cfg.Style.Overlay != 0) {
+			s.hiddenFrame = spare
+		}
+	default:
+	}
+}
+
 func (e *engine) run(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	s := session{engine: e, cfg: e.initial, shown: true, wanted: e.autoStart, polls: make(chan sensors.Request, 1)}
+	select {
+	case visible := <-e.visible:
+		s.setShown(visible)
+	default:
+	}
+	select {
+	case s.inspectingGPU = <-e.details:
+	default:
+	}
 	s.st.Sample = sensors.EmptySample(time.Now())
 	s.st.Sample.Source = "等待数据"
 	s.record("启动 " + prefs.Version)
@@ -342,9 +377,13 @@ func (e *engine) run(parent context.Context) {
 					s.discover()
 				}
 			}
-		case s.shown = <-s.visible:
+		case s.inspectingGPU = <-e.details:
+			s.syncSources(ctx)
+			continue
+		case visible := <-s.visible:
+			s.setShown(visible)
 			send = false
-			if !s.shown {
+			if !visible {
 				go debug.FreeOSMemory()
 			}
 		case cfg := <-s.changes:

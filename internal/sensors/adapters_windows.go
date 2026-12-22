@@ -54,7 +54,10 @@ func (w *wddm) discover(now time.Time) {
 	if now.Before(w.next) {
 		return
 	}
+	// Keep the utilization baseline across refreshes of the same adapter.
+	active, at, running := w.active, w.at, w.running
 	w.close()
+	w.active, w.at, w.running = active, at, running
 	w.next = now.Add(time.Minute)
 	if enumAdapters.Find() != nil || queryAdapter.Find() != nil || closeAdapter.Find() != nil {
 		return
@@ -67,7 +70,7 @@ func (w *wddm) discover(now time.Time) {
 	if rc, _, _ := enumAdapters.Call(uintptr(unsafe.Pointer(&request))); int32(rc) < 0 {
 		return
 	}
-	slot := 0
+	slot, nvidia := 0, 0
 	for _, a := range all[:min(len(all), int(request.Count))] {
 		var fields [4][260]uint16
 		var flags uint32
@@ -80,9 +83,24 @@ func (w *wddm) discover(now time.Time) {
 			closeWDDM(a)
 			continue
 		}
-		w.names[slot], w.handles[slot] = name, a
+		// Preserve the NVML-first menu order even when NVML isn't loaded.
+		pos := slot
+		if isNVIDIA(name) {
+			pos = nvidia
+			nvidia++
+			copy(w.names[pos+1:slot+1], w.names[pos:slot])
+			copy(w.handles[pos+1:slot+1], w.handles[pos:slot])
+		}
+		w.names[pos], w.handles[pos] = name, a
 		slot++
 	}
+}
+
+func isNVIDIA(name string) bool { return strings.Contains(strings.ToUpper(name), "NVIDIA") }
+
+func (w *wddm) needsNVML(index int) bool {
+	// An unavailable WDDM enumerator must not break NVML-only machines.
+	return w.names[0] == "" || isNVIDIA(w.names[index])
 }
 func (w *wddm) load(id windows.LUID, now time.Time) int {
 	if queryStats.Find() != nil {
@@ -122,7 +140,6 @@ func (w *wddm) load(id windows.LUID, now time.Time) int {
 	return peak
 }
 func (w *wddm) extend(m *Sample, index int) {
-	w.discover(m.Time)
 	for i, name := range w.names {
 		if name == "" {
 			continue

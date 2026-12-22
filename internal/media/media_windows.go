@@ -15,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/image/bmp"
@@ -218,12 +217,11 @@ func decodeFFmpeg(ctx context.Context, m prefs.Media, bin string, video bool, of
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(childCtx, bin, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return errors.New("无法创建解码管道")
 	}
-	if err = cmd.Start(); err != nil {
+	if err = winpath.StartTool(cmd); err != nil {
 		pipe.Close()
 		return errors.New("无法启动 FFmpeg")
 	}
