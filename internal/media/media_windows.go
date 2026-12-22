@@ -153,7 +153,15 @@ func Still(path string, fit int) (*image.RGBA, error) {
 	return FitImage(img, fit), nil
 }
 
+type decoder struct {
+	startTool func(*exec.Cmd) error
+}
+
 func Decode(ctx context.Context, m prefs.Media, out chan<- Frame) error {
+	return decoder{startTool: winpath.StartTool}.decode(ctx, m, out)
+}
+
+func (d decoder) decode(ctx context.Context, m prefs.Media, out chan<- Frame) error {
 	if !filepath.IsAbs(m.File) || strings.HasPrefix(m.File, `\\`) {
 		return errors.New("请选择本地媒体文件")
 	}
@@ -189,7 +197,7 @@ func Decode(ctx context.Context, m prefs.Media, out chan<- Frame) error {
 	}
 	offset := recoveryPoint(m.File)
 	for ctx.Err() == nil {
-		if err := decodeFFmpeg(ctx, m, bin, video, offset, push); err != nil {
+		if err := d.decodeFFmpeg(ctx, m, bin, video, offset, push); err != nil {
 			return err
 		}
 		if offset == 0 || m.Once || !video {
@@ -202,7 +210,7 @@ func Decode(ctx context.Context, m prefs.Media, out chan<- Frame) error {
 	return nil
 }
 
-func decodeFFmpeg(ctx context.Context, m prefs.Media, bin string, video bool, offset time.Duration, push func(Frame) bool) error {
+func (d decoder) decodeFFmpeg(ctx context.Context, m prefs.Media, bin string, video bool, offset time.Duration, push func(Frame) bool) error {
 	args := []string{"-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-fflags", "+discardcorrupt", "-threads", "2", "-filter_threads", "1"}
 	if offset > 0 {
 		args = append(args, "-probesize", "32768", "-analyzeduration", "10000", "-ss", fmt.Sprintf("%.3f", offset.Seconds()))
@@ -221,7 +229,7 @@ func decodeFFmpeg(ctx context.Context, m prefs.Media, bin string, video bool, of
 	if err != nil {
 		return errors.New("无法创建解码管道")
 	}
-	if err = winpath.StartTool(cmd); err != nil {
+	if err = d.startTool(cmd); err != nil {
 		pipe.Close()
 		return errors.New("无法启动 FFmpeg")
 	}
@@ -289,6 +297,10 @@ func (p *Player) Stop() {
 }
 
 func (p *Player) Start(ctx context.Context, m prefs.Media) {
+	p.start(ctx, m, decoder{startTool: winpath.StartTool})
+}
+
+func (p *Player) start(ctx context.Context, m prefs.Media, d decoder) {
 	p.Stop()
 	child, cancel := context.WithCancel(ctx)
 	ch := make(chan Frame, 1)
@@ -296,7 +308,7 @@ func (p *Player) Start(ctx context.Context, m prefs.Media) {
 	*p = Player{Options: m, Frames: ch, cancel: cancel, done: done}
 	go func() {
 		defer close(done)
-		if err := Decode(child, m, ch); err != nil {
+		if err := d.decode(child, m, ch); err != nil {
 			select {
 			case <-child.Done():
 			case ch <- Frame{Err: err}:
