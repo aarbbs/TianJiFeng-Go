@@ -23,7 +23,7 @@ var previewCheck bool
 func ready() {
 	r := render.New()
 	path := prefs.Path()
-	cfg := prefs.Restore(path, prefs.Settings{Rotation: 270, Brightness: 100})
+	cfg := prefs.Restore(path, prefs.Settings{Rotation: 270, Brightness: 100, Sensors: prefs.Sensors{Source: prefs.PawnIO}})
 	setLanguage(cfg.Language)
 	if previewCheck {
 		cfg.Theme = prefs.Dual
@@ -142,6 +142,14 @@ func ready() {
 			go func() { defer close(done); worker.run(ctx) }()
 		}),
 	})
+	if d.hide != nil && !previewCheck {
+		win.OnClose(func(e *mygo.CloseEvent) {
+			if !e.Quitting {
+				e.PreventDefault()
+				d.hide()
+			}
+		})
+	}
 	win.OnHide(func() { latest(worker.visible, false) })
 	win.OnMinimize(func() { latest(worker.visible, false) })
 	win.OnShow(func() { latest(worker.visible, true) })

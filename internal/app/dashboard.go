@@ -63,6 +63,10 @@ func gpuIndex(label string) int {
 }
 
 func newDashboard(c prefs.Settings, st status) *dashboard {
+	tab := 0
+	if c.Sensors.Source == prefs.PawnIO && !c.RememberPawn {
+		tab = 3
+	}
 	port := c.Preferred
 	if port == "" {
 		port = tr(autoPort)
@@ -76,7 +80,7 @@ func newDashboard(c prefs.Settings, st status) *dashboard {
 		login:       ui.NewSignal(false),
 		once:        ui.NewSignal(c.Media.Once),
 		hideSeconds: ui.NewSignal(c.Style.HideSeconds),
-		tab:         ui.NewSignal(0),
+		tab:         ui.NewSignal(tab),
 		theme:       ui.NewSignal(c.Theme),
 		rotation:    ui.NewSignal(c.Rotation / 90),
 		brightness:  ui.NewSignal(float64(c.Brightness)),

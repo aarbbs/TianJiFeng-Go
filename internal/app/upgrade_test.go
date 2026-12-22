@@ -89,10 +89,9 @@ func TestUpdatesAndSensors(t *testing.T) {
 	cfg := prefs.Settings{Brightness: 100, Sensors: prefs.Sensors{Source: prefs.PawnIO}}
 	d := newDashboard(cfg, status{Sample: m, Preview: render.New().Render(m, 0)})
 	d.change = func(c prefs.Settings) { cfg = c }
-	d.tab.Set(3)
 	tt := ui.NewTester(d.view, windowW, windowH)
 	tt.Advance(time.Second)
-	if !tt.HasText("CPU 内核传感器") {
+	if !tt.HasText("CPU 内核传感器") || !tt.HasText("稍后设置，返回表盘") {
 		t.Fatal(tt.Texts())
 	}
 	if path := os.Getenv("TJF_PAGES"); path != "" {

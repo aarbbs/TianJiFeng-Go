@@ -34,6 +34,8 @@ func tr(s string) string {
 }
 
 var english = map[string]string{
+	"授权后可读取 CPU 温度和功耗。也可以稍后在「传感器」中设置。": "Allow access to read CPU temperature and power. You can also set this up later in Sensors.",
+	"稍后设置，返回表盘":    "Set up later",
 	"天极风 Go":       "TianJiFeng Go",
 	"显示主窗口":        "Show window",
 	"退出":           "Quit",
@@ -251,7 +253,7 @@ var english = map[string]string{
 	"查看本版本更新":   "Current release notes",
 	"查看更新内容":    "View update",
 	"天极风 Go  v": "TianJiFeng Go  v",
-	"新增独立显卡与核显选择、视频损坏检测、记忆采集授权、语言与外观设置，优化预览内存和签名更新。": "Select integrated GPUs, skip damaged video segments, remember sensor access, and customize language and theme. Includes memory improvements and signed updates.",
+	"新增 PawnIO 授权引导，扩展系统设置页面，减少表盘切换时的 USB 扫描。关闭主窗口后继续在托盘推屏。": "Set up PawnIO on first launch, use the expanded settings page and keep streaming from the tray when closing the window. Switching dials triggers fewer USB scans.",
 	"发布者未提供更新说明。":            "No release notes provided.",
 	"稍后":                     "Later",
 	"前往发布页":                  "Open Releases",

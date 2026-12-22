@@ -352,13 +352,14 @@ func (e *engine) run(parent context.Context) {
 				continue
 			}
 			changedPort := s.cfg.Preferred != cfg.Preferred
-			changedTheme := s.cfg.Theme != cfg.Theme
+			// Only leaving media can unblock a connection waiting for its first frame.
+			leftMedia := s.cfg.Theme == prefs.Custom && cfg.Theme != prefs.Custom
 			s.cfg = cfg
 			if changedPort && !s.st.Live {
 				s.openError = ""
 				s.identity = ""
 				s.discover()
-			} else if changedTheme && s.wanted && s.port == nil && cfg.Theme != prefs.Custom {
+			} else if leftMedia && s.wanted && s.port == nil {
 				s.discover()
 			}
 		case a := <-s.actions:

@@ -15,6 +15,29 @@ import (
 	"tianjifeng/internal/render"
 )
 
+func TestDialSwitchReusesFrames(t *testing.T) {
+	cfg := prefs.Settings{Brightness: 85}
+	e := newEngine(render.New(), cfg)
+	s := session{engine: e, cfg: cfg, shown: true}
+	var displayed status
+	seen := map[*image.RGBA]bool{}
+	e.post = func(next status) {
+		if next.Preview == displayed.Preview {
+			t.Fatal("overwrote displayed frame")
+		}
+		seen[next.Preview] = true
+		e.recycle(displayed)
+		displayed = next
+	}
+	for i := range 400 {
+		s.cfg.Theme = [...]int{prefs.Dual, prefs.Clock, prefs.Overview, prefs.Stripes}[i%4]
+		s.paint(false)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("used %d preview buffers", len(seen))
+	}
+}
+
 func TestPreviewOwnership(t *testing.T) {
 	cfg := prefs.Settings{Brightness: 100, Theme: prefs.Custom}
 	e := newEngine(render.New(), cfg)

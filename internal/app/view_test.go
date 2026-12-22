@@ -73,6 +73,9 @@ func TestSettingsPages(t *testing.T) {
 		}
 		click(name)
 		tt.Advance(300 * time.Millisecond)
+		if tt.HasText("屏幕预览") != (name != "系统") {
+			t.Fatalf("unexpected preview visibility on %s", name)
+		}
 		if path := os.Getenv("TJF_PAGES"); path != "" {
 			saveScreenshot(t, tt, filepath.Join(path, name+".png"))
 		}

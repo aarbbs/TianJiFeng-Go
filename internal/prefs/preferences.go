@@ -8,7 +8,7 @@ import (
 	"tianjifeng/internal/panel"
 )
 
-const Version = "0.6.0"
+const Version = "0.6.1"
 
 // Persisted IDs remain stable across upgrades. ID 2 is retired in both sets.
 const (

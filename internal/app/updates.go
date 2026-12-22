@@ -268,7 +268,7 @@ func (d *dashboard) updatePane() {
 			ui.ScrollView().Style(s.Height(0), s.Grow(1)).Children(func() {
 				ui.Text(func() string {
 					if u.shown().Version == "" {
-						return tr("新增独立显卡与核显选择、视频损坏检测、记忆采集授权、语言与外观设置，优化预览内存和签名更新。")
+						return tr("新增 PawnIO 授权引导，扩展系统设置页面，减少表盘切换时的 USB 扫描。关闭主窗口后继续在托盘推屏。")
 					}
 					notes := []rune(strings.TrimSpace(u.release.Get().Notes))
 					if len(notes) == 0 {

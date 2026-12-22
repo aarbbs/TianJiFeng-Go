@@ -65,9 +65,18 @@ func (d *dashboard) layout() {
 		ui.Row().Style(s.Grow(1), s.Height(0), s.Padding(0, 14, 14, 0), s.Align(s.Stretch)).Children(func() {
 			d.sidebar()
 			ui.Row().Style(s.Width(0), s.Grow(1), s.Align(s.Stretch), s.Radius(18), s.Background(surface), s.Padding(7), s.Shadow(s.BoxShadow{Y: 3, Blur: 14, Color: s.Hex("#182C4110")})).Children(func() {
-				d.preview()
-				ui.Column().Style(s.Width(func() float32 { return min(480, max(344, size.Get().Width*0.358)) }), s.Padding(0, 4, 0, 8)).Children(func() {
+				ui.Show(func() bool { return d.tab.Get() != 4 }, d.preview)
+				ui.Column().Style(s.Dynamic(func() s.Attr {
+					if d.tab.Get() == 4 {
+						pad := max(8, (size.Get().Width*0.82-760)/2)
+						return s.Of(s.Grow(1), s.Width(0), s.Padding(0, pad))
+					}
+					return s.Of(s.Width(min(480, max(344, size.Get().Width*0.358))), s.Padding(0, 4, 0, 8))
+				})).Children(func() {
 					d.editor()
+					ui.Show(func() bool { return d.tab.Get() == 4 && d.notice.Get() != "" }, func() {
+						ui.Text(d.notice.Get).Style(hint, s.Padding(8, 14))
+					})
 				})
 			})
 		})

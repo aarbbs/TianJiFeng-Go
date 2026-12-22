@@ -34,8 +34,8 @@ func (d *dashboard) sensorPane() {
 		field(tr("数据源"), func() {
 			ui.Select(d.source, []string{sources[prefs.Auto], sources[prefs.PawnIO], sources[prefs.Argus]}).Label(tr("数据源")).Style(s.Grow(1))
 		})
-		choice(tr("采样间隔"), d.interval, tr("1 秒"), tr("2 秒"), tr("5 秒"))
 		ui.Show(func() bool { return d.source.Get() == sources[prefs.PawnIO] }, d.kernelPane)
+		choice(tr("采样间隔"), d.interval, tr("1 秒"), tr("2 秒"), tr("5 秒"))
 		ui.Column().Style(s.Background(soft), s.Padding(12), s.Gap(7), s.Radius(10)).Children(func() {
 			ui.Text(func() string {
 				m := d.info.Get().Sample
@@ -139,8 +139,12 @@ func (d *dashboard) kernelPane() {
 	c := ui.Current()
 	state := ui.NewSignal(sensors.InspectKernel())
 	busy := ui.NewSignal(false)
-	ui.Column().Style(s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Gap(8), s.Background(soft), s.Radius(10), s.Padding(12)).Children(func() {
 		section(tr("CPU 内核传感器"))
+		ui.Show(func() bool { return !d.rememberPawn.Get() && !d.info.Get().Sample.KernelActive }, func() {
+			ui.Text(tr("授权后可读取 CPU 温度和功耗。也可以稍后在「传感器」中设置。")).Style(label)
+			ui.Button(tr("稍后设置，返回表盘")).OnClick(func() { d.tab.Set(0) })
+		})
 		ui.Text(func() string {
 			v := state.Get()
 			switch {
