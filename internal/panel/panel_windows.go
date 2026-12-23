@@ -75,6 +75,14 @@ func (p serialPort) Write(b []byte) (int, error) {
 	return int(n), err
 }
 
+// Quiet verifies that the preceding command left no stray data. A queued
+// duplicate acknowledgement must not be mistaken for file completion.
+func (p serialPort) Quiet() bool {
+	var flags uint32
+	var status windows.ComStat
+	return windows.ClearCommError(p.h, &flags, &status) == nil && flags == 0 && status.CBInQue == 0
+}
+
 func (p serialPort) Close() error { return windows.CloseHandle(p.h) }
 
 func Connect(name string) (io.WriteCloser, error) {

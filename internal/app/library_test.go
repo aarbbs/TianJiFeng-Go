@@ -48,6 +48,15 @@ func TestLibraryAndMediaExclusion(t *testing.T) {
 	}
 	capture("互斥")
 	click("恢复上次媒体")
+	accept := func() {
+		t.Helper()
+		if d.candidate.Peek() == nil || cfg.Theme == prefs.Custom {
+			t.Fatal("media activated before its first frame")
+		}
+		d.update(status{tried: d.candidate.Peek(), Sample: m, Preview: r.Base, Port: "COM7", Live: true})
+		tt.Advance(time.Second)
+	}
+	accept()
 	if !tt.HasText("信息叠加") || cfg.Theme != prefs.Custom {
 		t.Fatal("media not restored")
 	}
@@ -74,6 +83,7 @@ func TestLibraryAndMediaExclusion(t *testing.T) {
 	click("删除")
 	click("确认删除")
 	click("应用")
+	accept()
 	if cfg.Theme != prefs.Custom || cfg.Media.File != "example.png" || cfg.Style.Overlay != 1 || cfg.Preferred != "COM7" || cfg.Rotation != 270 {
 		t.Fatal(cfg)
 	}

@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -29,17 +30,19 @@ func (d *dashboard) editor() {
 	ui.Show(func() bool { return d.tab.Get() <= profilesTab }, func() {
 		tabs := ui.TabsBase(d.tab)
 		tabs.List.Label(tr("表盘设计")).Style(s.Height(40), s.Margin(0, 14, 10, 14), s.Padding(3), s.Radius(10), s.Gap(3), s.Background(soft), s.Align(s.Stretch)).Children(func() {
-			for i, name := range []string{tr("内置表盘"), tr("媒体"), tr("我的方案")} {
+			for i, name := range []string{tr("内置表盘"), tr("媒体"), bi("图层", "Layers"), tr("我的方案")} {
 				tabs.Tab().Label(name).Style(row, s.Gap(5), s.Grow(1), s.Width(0), s.Justify(s.Center), s.Radius(7), s.Cursor(s.CursorPointer),
 					s.FontSize(13), s.TextColor(quiet), s.Hover(s.Background(s.Palette.SurfaceHover)), s.Pressed(s.Background(s.Palette.SurfacePressed)),
 					s.Checked(s.Background(s.Palette.Surface), s.TextColor(accent), s.FontWeight(s.Semibold), s.Shadow(s.BoxShadow{Y: 1, Blur: 4, Color: s.Hex("#163B4524")}))).Children(func() {
-					icon([]*ui.SVG{gaugeIcon, photoIcon, layersIcon}[i], 16)
+					if !useEnglish.Load() {
+						icon([]*ui.SVG{gaugeIcon, photoIcon, layersIcon, saveIcon}[i], 14)
+					}
 					ui.Text(name).Style(s.SingleLine(true))
 				})
 			}
 		})
 	})
-	ui.TabPanels(d.tab, d.dialPane, d.mediaPane, d.libraryPane, d.sensorPane).Style(s.Height(0), s.Grow(1))
+	ui.TabPanels(d.tab, d.dialPane, d.mediaPane, d.layerPane, d.libraryPane, d.sensorPane).Style(s.Height(0), s.Grow(1))
 }
 
 func pane(fn func()) {
@@ -90,7 +93,10 @@ func (d *dashboard) dialPane() {
 		})
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			for i, id := range []int{prefs.Dual, prefs.Clock, prefs.Overview, prefs.Stripes} {
-				ui.ButtonBase().Label(tr(titles[id])).OnClick(func() { d.theme.Set(id) }).Style(tile(func() bool { return d.theme.Get() == id }), s.Height(76), s.Gap(8)).Children(func() {
+				ui.ButtonBase().Label(tr(titles[id])).OnClick(func() {
+					d.candidate.Set(nil)
+					d.theme.Set(id)
+				}).Style(tile(func() bool { return d.theme.Get() == id }), s.Height(76), s.Gap(8)).Children(func() {
 					icon([]*ui.SVG{gaugeIcon, clockIcon, gridIcon, barsIcon}[i], 24)
 					ui.Text(tr(titles[id]))
 				})
@@ -114,6 +120,19 @@ func (d *dashboard) dialPane() {
 				}
 			})
 			toggle(tr("隐藏时钟秒数"), d.hideSeconds)
+			ui.Show(func() bool { return d.theme.Get() != prefs.Layers && d.theme.Get() != prefs.Custom }, func() {
+				replace := ui.NewSignal(false)
+				title := bi("转为可编辑图层", "Convert to layers")
+				ui.AlertDialog(replace, title, bi("将替换上次编辑的画布，已保存的方案不变。", "Replace the previous canvas? Saved profiles will be kept."),
+					ui.AlertButton{Label: tr("取消")}, ui.AlertButton{Label: bi("替换画布", "Replace canvas"), OnClick: d.templateLayers})
+				button(title).OnClick(func() {
+					if c := d.layers.canvas.Peek(); c != nil && len(c.Items) > 0 {
+						replace.Set(true)
+						return
+					}
+					d.templateLayers()
+				})
+			})
 		})
 		d.outputControls()
 	})
@@ -131,35 +150,41 @@ func (d *dashboard) outputControls() {
 }
 
 func (d *dashboard) decoderHelp() {
-	ui.Show(func() bool { return !d.hasDecoder.Get() || d.info.Get().MediaError != "" }, func() {
+	ui.Show(func() bool { return !d.hasDecoder.Get() || d.mediaError() != "" }, func() {
 		ui.Column().Style(s.Padding(12), s.Radius(10), s.Background(soft), s.Gap(8)).Children(func() {
-			ui.Show(func() bool { return d.info.Get().MediaError != "" }, func() {
-				ui.Text(func() string { return tr(d.info.Get().MediaError) }).Style(label)
+			ui.Show(func() bool { return d.mediaError() != "" }, func() {
+				reason := func() string { return tr(d.mediaError()) }
+				ui.Text(reason).Tooltip(reason).Style(label, s.MaxHeight(76))
 			})
-			ui.Text(tr("图片和普通 GIF 可直接播放。视频和超大文件需要 FFmpeg。")).Style(label)
 			ui.Row().Style(row).Children(func() {
-				button(tr("获取 FFmpeg")).OnClick(func() {
-					if mygo.Shell.OpenExternal("https://ffmpeg.org/download.html#build-windows") != nil {
-						d.notice.Set(tr("无法打开 FFmpeg 下载页"))
-					}
+				ui.Show(func() bool { return d.mediaError() != "" }, func() {
+					button(tr("重试播放")).Disabled(d.busy.Get).OnClick(d.retryMedia)
 				})
-				button(tr("重新检测解码器")).OnClick(func() {
+				button(tr("重新检测解码器")).Disabled(d.busy.Get).OnClick(func() {
 					ok := media.DecoderPath() != ""
 					d.hasDecoder.Set(ok)
 					if !ok {
 						d.notice.Set(tr("未检测到 ffmpeg.exe"))
 						return
 					}
-					if d.theme.Get() == prefs.Custom {
-						d.do(replay)
-					}
+					d.retryMedia()
 				})
 			})
-			ui.Text(tr("可将 ffmpeg.exe 放入用户配置目录的 tools 文件夹。")).Style(hint)
-			button(tr("打开工具目录")).OnClick(func() {
-				if dir, err := media.EnsureTools(); err != nil || mygo.Shell.OpenPath(dir) != nil {
-					d.notice.Set(tr("无法打开目录"))
-				}
+			ui.Show(func() bool { return !d.hasDecoder.Get() || strings.Contains(d.mediaError(), "FFmpeg") }, func() {
+				ui.Text(tr("图片和普通 GIF 可直接播放。视频和超大文件需要 FFmpeg。")).Style(label)
+				ui.Text(tr("可将 ffmpeg.exe 放入用户配置目录的 tools 文件夹。")).Style(hint)
+				ui.Row().Style(row).Children(func() {
+					button(tr("获取 FFmpeg")).OnClick(func() {
+						if mygo.Shell.OpenExternal("https://ffmpeg.org/download.html#build-windows") != nil {
+							d.notice.Set(tr("无法打开 FFmpeg 下载页"))
+						}
+					})
+					button(tr("打开工具目录")).OnClick(func() {
+						if dir, err := media.EnsureTools(); err != nil || mygo.Shell.OpenPath(dir) != nil {
+							d.notice.Set(tr("无法打开目录"))
+						}
+					})
+				})
 			})
 		})
 	})
@@ -167,6 +192,24 @@ func (d *dashboard) decoderHelp() {
 
 func (d *dashboard) mediaPane() {
 	pane(func() {
+		ui.Show(func() bool { return d.candidate.Get() != nil }, func() {
+			ui.Row().Style(row).Children(func() {
+				ui.Text(func() string {
+					p := d.candidate.Get()
+					if p == nil {
+						return ""
+					}
+					if d.mediaError() != "" {
+						return tr("未切换，已保留当前画面") + " · " + filepath.Base(p.Media.File)
+					}
+					return tr("正在读取首帧") + " · " + filepath.Base(p.Media.File)
+				}).Style(label, s.Grow(1), s.Width(0), s.SingleLine(true))
+				button(tr("取消")).OnClick(func() { d.candidate.Set(nil) })
+			})
+		})
+		d.decoderHelp()
+		d.assetPane()
+
 		ui.Show(func() bool { return d.theme.Get() == prefs.Custom }, func() {
 			ui.Row().Style(row).Children(func() {
 				icon(photoIcon, 21).Style(s.TextColor(accent))
@@ -177,7 +220,7 @@ func (d *dashboard) mediaPane() {
 					return filepath.Base(d.media.Get())
 				}).Tooltip(d.media.Get).Style(strong, s.SingleLine(true), s.Grow(1), s.Width(0))
 				button(tr("选择文件")).OnClick(d.pickMedia)
-				button(tr("重播")).Disabled(func() bool { return d.media.Get() == "" || d.busy.Get() }).OnClick(func() { d.do(replay) })
+				button(tr("重播")).Disabled(func() bool { return d.media.Get() == "" || d.busy.Get() || d.candidate.Get() != nil }).OnClick(func() { d.do(replay) })
 			})
 			segments(tr("画面适配"), d.fit, tr("居中裁切"), tr("完整显示"), tr("拉伸"))
 			ui.Show(func() bool { return media.IsMovie(d.media.Get()) }, func() {
@@ -211,10 +254,9 @@ func (d *dashboard) mediaPane() {
 				ui.Text(func() string { return tr("正在使用「") + tr(titles[d.theme.Get()]) + tr("」") }).Style(strong)
 				ui.Text(tr("选择文件后，可设置画面适配和信息叠加。")).Style(label)
 				primary(tr("选择图片或视频")).OnClick(d.pickMedia)
-				ui.Show(func() bool { return d.media.Get() != "" }, func() { button(tr("恢复上次媒体")).OnClick(func() { d.theme.Set(prefs.Custom) }) })
+				ui.Show(func() bool { return d.media.Get() != "" }, func() { button(tr("恢复上次媒体")).OnClick(func() { d.chooseFile(d.media.Peek()) }) })
 			})
 		})
-		d.decoderHelp()
 		d.outputControls()
 	})
 }

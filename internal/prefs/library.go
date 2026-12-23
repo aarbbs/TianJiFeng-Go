@@ -11,6 +11,8 @@ import (
 
 // Profile deliberately excludes hardware settings and process options.
 type Profile struct {
+	Thumbnail         string  `json:",omitempty"`
+	Canvas            *Canvas `json:",omitempty"`
 	Name              string
 	Theme, Brightness int
 	Style             Style
@@ -25,7 +27,10 @@ func LibraryPath() string {
 }
 
 func Snapshot(name string, c Settings) Profile {
-	p := Profile{strings.TrimSpace(name), c.Theme, c.Brightness, c.Style, c.Media}
+	p := Profile{Name: strings.TrimSpace(name), Theme: c.Theme, Brightness: c.Brightness, Style: c.Style, Media: c.Media}
+	if c.Theme == Layers {
+		p.Canvas = c.Canvas
+	}
 	if c.Theme != Custom {
 		p.Media = Media{}
 		p.Style.Overlay, p.Style.Placement = 0, 0
@@ -37,7 +42,7 @@ func checkLibrary(list []Profile) error {
 	names := map[string]bool{}
 	for _, p := range list {
 		key := strings.ToLower(strings.TrimSpace(p.Name))
-		if key == "" || utf8.RuneCountInString(key) > 40 || strings.ContainsAny(p.Name, "\r\n\t") {
+		if len(p.Thumbnail) > 32768 || key == "" || utf8.RuneCountInString(key) > 40 || strings.ContainsAny(p.Name, "\r\n\t") {
 			return errors.New("方案名称需为 1 至 40 个字符")
 		}
 		if names[key] {
@@ -47,7 +52,7 @@ func checkLibrary(list []Profile) error {
 		if p.Theme == Custom && p.Media.File == "" {
 			return errors.New("请先选择媒体文件")
 		}
-		if !(Settings{Theme: p.Theme, Brightness: p.Brightness, Style: p.Style, Media: p.Media}).Valid() {
+		if !(Settings{Canvas: p.Canvas, Theme: p.Theme, Brightness: p.Brightness, Style: p.Style, Media: p.Media}).Valid() {
 			return errors.New("方案参数超出范围")
 		}
 	}

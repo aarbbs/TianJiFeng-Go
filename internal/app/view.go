@@ -17,6 +17,7 @@ import (
 const (
 	builtinsTab = iota
 	mediaTab
+	layersTab
 	profilesTab
 	sensorsTab
 	systemTab
@@ -31,15 +32,16 @@ func (d *dashboard) view() {
 	followWindows(d.appearance, d.ctx != nil)
 	toastViewport()
 	d.watchUpdates()
+	ui.Watch(d.source.Get, func(source, _ string) { d.offerGuide(source) })
 	// The worker already has the initial configuration. Only send edits.
-	last := ui.Untrack(d.config)
-	ui.Watch(d.config, func(c, _ prefs.Settings) {
-		if c != last {
-			if last.Sensors.Source == prefs.PawnIO && c.Sensors.Source != prefs.PawnIO {
+	last := ui.Untrack(d.displayRequest)
+	ui.Watch(d.displayRequest, func(next, _ displayRequest) {
+		if next != last {
+			if last.Sensors.Source == prefs.PawnIO && next.Sensors.Source != prefs.PawnIO {
 				d.stopKernel()
 			}
-			last = c
-			d.change(c)
+			last = next
+			d.change(next.Settings)
 		}
 	})
 	c := ui.Current()
@@ -52,7 +54,7 @@ func (d *dashboard) view() {
 			clear = c.After(5*time.Second, func() { d.notice.Set("") })
 		}
 	})
-	ui.For(func() []int { return []int{d.language.Get()} }, func(v int) int { return v }, func(v int) {
+	ui.Watch(d.language.Get, func(v, _ int) {
 		if v == 0 && d.ctx == nil {
 			v = 1
 		}
@@ -61,12 +63,15 @@ func (d *dashboard) view() {
 			d.port.Set(tr(autoPort))
 		}
 		d.gpu.Set(gpuLabel(gpuIndex(d.gpu.Peek()), d.info.Peek().Sample))
+	})
+	ui.For(func() []int { return []int{d.language.Get()} }, func(v int) int { return v }, func(int) {
 		d.layout()
 	})
 }
 
 func (d *dashboard) layout() {
 	size := ui.Current().Size()
+	d.pawnDialog()
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.TextColor(foreground), ui.GradientFill(ui.LinearGradient{
 		From: tone("#E6F4F1", "#142728"), To: tone("#EBEDF8", "#191E2D"), Angle: 132,
 	})).Children(func() {
@@ -119,6 +124,10 @@ func (d *dashboard) sidebar() {
 			ui.ButtonBase().Label(item.name).OnClick(func() {
 				if item.tab == builtinsTab && d.tab.Peek() > profilesTab && d.theme.Peek() == prefs.Custom {
 					d.tab.Set(mediaTab)
+					return
+				}
+				if item.tab == builtinsTab && d.tab.Peek() > profilesTab && d.theme.Peek() == prefs.Layers {
+					d.tab.Set(layersTab)
 					return
 				}
 				d.tab.Set(item.tab)
@@ -199,7 +208,7 @@ func (d *dashboard) preview() {
 		bounds := stage.Size()
 		stage.Children(func() {
 			ui.Box().Style(s.Padding(7), s.Background(s.Hex("#0B1119")), s.BorderColor(s.Hex("#425360")), s.BorderWidth(1), s.Radius(16), s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: s.Hex("#0D203C36")})).Children(func() {
-				ui.Image(d.bitmap).Label(tr("正向预览")).Style(s.Dynamic(func() s.Attr {
+				canvas := ui.Image(d.bitmap).Label(tr("正向预览")).Style(s.Dynamic(func() s.Attr {
 					b := bounds.Get()
 					side := max(1, min(480, b.Width-24, b.Height-48))
 					if b.Width == 0 {
@@ -207,6 +216,7 @@ func (d *dashboard) preview() {
 					}
 					return s.Of(s.Width(side), s.Height(side))
 				}), s.Radius(8))
+				d.layerGestures(canvas)
 			})
 		})
 		ui.Row().Style(row, s.Gap(6), s.Padding(0, 2, 14, 2), s.FontSize(13), s.TextColor(quiet)).Children(func() {
@@ -247,12 +257,16 @@ func (d *dashboard) message() string {
 		return tr(d.notice.Get())
 	case st.PanelError != "":
 		return tr(st.PanelError)
-	case st.MediaError != "":
-		return tr(st.MediaError)
+	case d.mediaError() != "":
+		return tr(d.mediaError())
 	case d.theme.Get() == prefs.Custom && st.Skipped > 0:
 		return fmt.Sprintf(tr("已跳过损坏片段，从 %.1f 秒开始播放"), st.Skipped.Seconds())
 	case d.theme.Get() == prefs.Custom && d.media.Get() == "":
 		return tr("在「媒体」选择文件")
+	case st.missingFont:
+		return bi("字体或字形缺失，已用备用字体或问号替代", "Font or glyph missing. Fallback or ? in use.")
+	case st.layerError:
+		return bi("有素材缺失或无法播放，请在图层中重新选择", "Layer media missing. Choose a replacement in Layers.")
 	case st.Waiting:
 		return tr("等待设备重新连接")
 	case st.Live:
@@ -309,7 +323,7 @@ func (d *dashboard) footer() {
 			return tr("开始推屏")
 		}).Style(s.Width(124), s.Height(42), s.FontSize(15), s.Radius(10)).Disabled(func() bool {
 			st := d.info.Get()
-			return d.busy.Get() || !st.Waiting && !st.Live && (st.Port == "" || d.theme.Get() == prefs.Custom && d.media.Get() == "")
+			return d.busy.Get() || d.art.writing.Get() || !st.Waiting && !st.Live && (st.Port == "" || d.theme.Get() == prefs.Custom && d.media.Get() == "")
 		}).OnClick(func() { d.do(toggleLive) })
 	})
 }

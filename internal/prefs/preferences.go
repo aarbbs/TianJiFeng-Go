@@ -26,6 +26,7 @@ const (
 )
 
 type Settings struct {
+	Canvas                      *Canvas `json:",omitempty"`
 	Updates                     UpdateOptions
 	Theme, Rotation, Brightness int
 	Style                       Style
@@ -35,6 +36,7 @@ type Settings struct {
 	Preferred                   string
 	DisableUpdateChecks         bool
 	RememberPawn                bool
+	SkipPawnGuide               bool `json:",omitempty"`
 	RunAsAdmin                  bool
 	Language, Appearance        int
 }
@@ -47,7 +49,7 @@ type UpdateOptions struct {
 }
 
 func (c Settings) Valid() bool {
-	return c.Theme >= 0 && c.Theme <= Stripes && c.Theme != 2 && c.Rotation >= 0 && c.Rotation < 360 && c.Rotation%90 == 0 &&
+	return c.Theme >= 0 && c.Theme <= Layers && (c.Canvas == nil || c.Canvas.Valid()) && (c.Theme != Layers || c.Canvas != nil) && c.Theme != 2 && c.Rotation >= 0 && c.Rotation < 360 && c.Rotation%90 == 0 &&
 		c.Updates.Channel >= 0 && c.Updates.Channel <= 1 && c.Updates.Route >= 0 && c.Updates.Route <= updates.Automatic &&
 		(c.Updates.Proxy == "" || updates.ValidPrefix(c.Updates.Proxy)) &&
 		c.Brightness >= 10 && c.Brightness <= 100 && c.Style.Palette >= 0 && c.Style.Palette < 4 &&

@@ -72,7 +72,11 @@ func (d *dashboard) systemPane() {
 				setting(displayIcon, tr("JPEG 编码"), tr("单帧最大 80 KiB。超出时自动降低编码质量。"), func() {
 					segments(tr("JPEG 编码"), d.quality, tr("均衡"), tr("节省带宽"), tr("高清")).Style(s.Width(252))
 				})
+				setting(pulseIcon, tr("CPU 内核传感器"), tr("检查 PawnIO 驱动、模块和采集权限。"), func() {
+					button(tr("采集权限设置")).OnClick(d.guide.manual)
+				})
 			})
+			settingsGroup(bi("实验功能", "Experiments"), d.deviceArtPane)
 			settingsGroup(tr("日志与许可"), func() {
 				setting(folderIcon, tr("运行日志"), tr("保留 3 天，每天上限 256 KiB"), func() {
 					button(tr("打开日志目录")).OnClick(func() {

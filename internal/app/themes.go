@@ -1,24 +1,25 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"image"
 	"image/png"
 	"io"
 	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/egoist/mygo"
 
-	"tianjifeng/internal/media"
 	"tianjifeng/internal/prefs"
 )
 
 // Share presentation choices only. Importing a theme must never open another
 // person's media path, change startup settings or enable device access.
+const maxThemeBytes = 256 << 10
+
 type themeFile struct {
+	Canvas  *prefs.Canvas `json:",omitempty"`
 	Version int
 	Theme   int
 	Style   prefs.Style
@@ -27,10 +28,27 @@ type themeFile struct {
 
 func applyTheme(data []byte, cfg prefs.Settings) (prefs.Settings, error) {
 	var file themeFile
-	if json.Unmarshal(data, &file) != nil || file.Version != 1 {
+	if len(data) > maxThemeBytes || json.Unmarshal(data, &file) != nil || file.Version != 1 && file.Version != 2 {
 		return cfg, errors.New(tr("不支持的主题文件"))
 	}
 	next := cfg
+	if file.Version == 2 {
+		// Version 2 has no extension fields. Reject any foreign settings or media
+		// reference rather than allowing data from an imported file to open a path.
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&file) != nil || file.Theme != prefs.Layers || !file.Canvas.Valid() {
+			return cfg, errors.New(tr("不支持的主题文件"))
+		}
+		for _, l := range file.Canvas.Items {
+			if l.File != "" {
+				return cfg, errors.New(tr("主题不能包含本机路径"))
+			}
+		}
+		next.Canvas = file.Canvas
+	} else if file.Canvas != nil || file.Theme == prefs.Layers {
+		return cfg, errors.New(tr("不支持的主题文件"))
+	}
 	next.Theme = file.Theme
 	next.Style = file.Style
 	next.Media.Fit = file.Fit
@@ -40,7 +58,8 @@ func applyTheme(data []byte, cfg prefs.Settings) (prefs.Settings, error) {
 	return next, nil
 }
 
-func (d *dashboard) pickMedia() {
+func (d *dashboard) pickMedia() { d.pickLocal(d.chooseFile) }
+func (d *dashboard) pickLocal(accept func(string)) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: tr("选择本地图片或视频"), Filters: []mygo.FileFilter{
 		{Name: tr("图片和视频"), Extensions: []string{"jpg", "jpeg", "png", "bmp", "webp", "mp4", "mov", "mkv", "webm", "avi", "m4v", "gif"}},
 	}})
@@ -51,14 +70,7 @@ func (d *dashboard) pickMedia() {
 	if len(paths) == 0 {
 		return
 	}
-	d.hasDecoder.Set(media.DecoderPath() != "")
-	if !d.hasDecoder.Peek() && media.IsMovie(paths[0]) && !strings.EqualFold(filepath.Ext(paths[0]), ".gif") {
-		d.notice.Set(tr("播放视频需要 FFmpeg，已保留当前画面"))
-		return
-	}
-	d.notice.Set("")
-	d.media.Set(paths[0])
-	d.theme.Set(prefs.Custom)
+	accept(paths[0])
 }
 
 var themeFilters = []mygo.FileFilter{{Name: "天极风 Go 主题", Extensions: []string{"json"}}}
@@ -74,8 +86,8 @@ func (d *dashboard) importTheme() {
 		return
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 16385))
-	if err != nil || len(data) > 16384 {
+	data, err := io.ReadAll(io.LimitReader(f, maxThemeBytes+1))
+	if err != nil || len(data) > maxThemeBytes {
 		d.notice.Set(tr("主题文件过大或无法读取"))
 		return
 	}
@@ -84,6 +96,7 @@ func (d *dashboard) importTheme() {
 		d.notice.Set(err.Error())
 		return
 	}
+	d.candidate.Set(nil)
 	d.theme.Set(c.Theme)
 	d.palette.Set(c.Style.Palette)
 	d.overlay.Set(c.Style.Overlay)
@@ -92,19 +105,43 @@ func (d *dashboard) importTheme() {
 	d.fit.Set(c.Media.Fit)
 	d.tab.Set(builtinsTab)
 	d.notice.Set(tr("主题已导入"))
+	if c.Theme == prefs.Layers {
+		d.layers.set(c.Canvas, -1)
+		d.tab.Set(layersTab)
+		for _, l := range c.Canvas.Items {
+			if l.Kind == prefs.MediaLayer {
+				d.notice.Set(bi("请为媒体图层选择本机文件", "Relink media layers to local files"))
+				break
+			}
+		}
+	}
 	if c.Theme == prefs.Custom {
 		d.tab.Set(mediaTab)
 		d.notice.Set(tr("样式已导入，请检查本机媒体选择。"))
 	}
 }
 
+func marshalTheme(c prefs.Settings) ([]byte, error) {
+	file := themeFile{Version: 1, Theme: c.Theme, Style: c.Style, Fit: c.Media.Fit}
+	if c.Theme == prefs.Layers {
+		if !c.Canvas.Valid() {
+			return nil, errors.New(tr("主题参数超出范围"))
+		}
+		file.Version = 2
+		file.Canvas = c.Canvas.Clone()
+		for i := range file.Canvas.Items {
+			file.Canvas.Items[i].File = ""
+		}
+	}
+	return json.MarshalIndent(file, "", "  ")
+}
 func (d *dashboard) exportTheme() {
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Title: tr("导出主题样式"), DefaultPath: "theme.json", Filters: themeFilters})
 	if err != nil || path == "" {
 		return
 	}
 	c := d.config()
-	data, err := json.MarshalIndent(themeFile{1, c.Theme, c.Style, c.Media.Fit}, "", "  ")
+	data, err := marshalTheme(c)
 	if err != nil || os.WriteFile(path, data, 0600) != nil {
 		d.notice.Set(tr("无法保存主题"))
 		return

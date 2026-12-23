@@ -24,6 +24,9 @@ var previewCheck bool
 
 func memoryLimit(cfg prefs.Settings) int64 {
 	const normal = 24 << 20
+	if cfg.Theme == prefs.Layers && cfg.Canvas.HasText() {
+		return normal + 24<<20
+	}
 	if cfg.Theme == prefs.Custom && media.IsMovie(cfg.Media.File) {
 		// Leave room for the compressed frames without continuously forcing GC.
 		return normal + media.LoopBudget
@@ -56,10 +59,17 @@ func ready(relaunched bool) {
 	}
 	first := sensors.EmptySample(time.Now())
 	d := newDashboard(cfg, status{Sample: first, Preview: r.Base})
+	d.guide.declined.Set(declined)
+	d.guide.elevate = func() error { return elevate(false) }
+	d.guide.quit = mygo.App.Quit
 	d.kernel = &worker.kernel
 	d.loadLibrary(prefs.LibraryPath())
+	d.loadAssets(prefs.LibraryPath())
 	ctx, cancel := context.WithCancel(context.Background())
 	d.ctx = ctx
+	if !previewCheck {
+		d.art.jobs = worker.artJobs
+	}
 	var win *mygo.Window
 	show := func() {
 		win.Show()
@@ -99,13 +109,20 @@ func ready(relaunched bool) {
 	d.login = ui.NewSignal(mygo.App.OpenAtLogin())
 	var cancelSave func()
 	saved := cfg
-	flush := func() {
-		if !previewCheck && path != "" && current != saved {
-			if err := prefs.Save(path, current); err != nil {
-				log.Print(err)
-				return
+	if !previewCheck && path != "" {
+		d.saveNow = func(next prefs.Settings) error {
+			if err := prefs.Save(path, next); err != nil {
+				return err
 			}
-			saved = current
+			current, saved = next, next
+			return nil
+		}
+	}
+	flush := func() {
+		if d.saveNow != nil && current != saved {
+			if err := d.saveNow(current); err != nil {
+				log.Print("无法保存设置，请检查配置目录。")
+			}
 		}
 	}
 	d.change = func(cfg prefs.Settings) {
@@ -113,7 +130,7 @@ func ready(relaunched bool) {
 			debug.SetMemoryLimit(memoryLimit(cfg))
 		}
 		current = cfg
-		latest(worker.changes, cfg)
+		latest(worker.changes, displayRequest{cfg, d.candidate.Peek()})
 		if cancelSave != nil {
 			cancelSave()
 		}
@@ -180,7 +197,8 @@ func ready(relaunched bool) {
 					pending <- st
 					c.Post(func() {
 						next := <-pending
-						if hidden {
+						if hidden || next.Preview == nil {
+							d.finishSelection(next)
 							if next.Completed {
 								d.busy.Set(false)
 							}

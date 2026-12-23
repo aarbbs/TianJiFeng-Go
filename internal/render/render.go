@@ -30,8 +30,12 @@ var (
 )
 
 type Renderer struct {
-	fonts [2]*opentype.Font
-	faces map[int]font.Face
+	layerFont    *layerFont
+	MissingFont  bool
+	layerScratch *image.RGBA
+	Images       map[prefs.Media]*image.RGBA
+	fonts        [2]*opentype.Font
+	faces        map[int]font.Face
 
 	Base *image.RGBA
 }
@@ -142,6 +146,11 @@ func (r *Renderer) Compose(m sensors.Sample, cfg prefs.Settings, media *image.RG
 // detaches them. Unmodified media is returned by reference.
 func (r *Renderer) ComposeInto(dst *image.RGBA, m sensors.Sample, cfg prefs.Settings, media *image.RGBA) *image.RGBA {
 	theme := cfg.Theme
+	r.MissingFont = false
+	if theme != prefs.Layers {
+		r.layerFont = nil
+		r.layerScratch = nil
+	}
 	colors := palettes[cfg.Style.Palette]
 	clock := "15:04:05"
 	if cfg.Style.HideSeconds {
@@ -177,6 +186,8 @@ func (r *Renderer) ComposeInto(dst *image.RGBA, m sensors.Sample, cfg prefs.Sett
 	}
 	copy(dst.Pix, r.Base.Pix)
 	switch theme {
+	case prefs.Layers:
+		r.drawLayers(dst, m, cfg)
 	case prefs.Overview:
 		r.overview(dst, m, colors, clock)
 	case prefs.Stripes:

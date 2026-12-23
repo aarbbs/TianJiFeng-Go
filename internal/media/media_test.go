@@ -322,10 +322,13 @@ func TestFFmpegPlayback(t *testing.T) {
 }
 
 func TestDecoderStartError(t *testing.T) {
-	reason := errors.New("test launch failure")
-	d := decoder{startTool: func(*exec.Cmd) error { return reason }}
-	err := d.decodeFFmpeg(t.Context(), prefs.Media{}, "ffmpeg.exe", true, 0, nil)
-	if !errors.Is(err, reason) {
-		t.Fatal(err)
+	for _, reason := range []error{errors.New("test launch failure"), windows.ERROR_NO_SUCH_LOGON_SESSION} {
+		d := decoder{startTool: func(*exec.Cmd) error {
+			return &os.PathError{Op: "start", Path: "private-folder/ffmpeg.exe", Err: reason}
+		}}
+		err := d.decodeFFmpeg(t.Context(), prefs.Media{}, "ffmpeg.exe", true, 0, nil)
+		if !errors.Is(err, reason) || !strings.Contains(err.Error(), reason.Error()) || strings.Contains(err.Error(), "private-folder") {
+			t.Fatal(err)
+		}
 	}
 }

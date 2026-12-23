@@ -12,7 +12,7 @@ import (
 	"tianjifeng/internal/prefs"
 )
 
-var titles = map[int]string{prefs.Dual: "双环仪表", prefs.Clock: "数字时钟", prefs.Overview: "性能方格", prefs.Stripes: "负载条", prefs.Custom: "媒体表盘"}
+var titles = map[int]string{prefs.Layers: "图层画布", prefs.Dual: "双环仪表", prefs.Clock: "数字时钟", prefs.Overview: "性能方格", prefs.Stripes: "负载条", prefs.Custom: "媒体表盘"}
 
 func (d *dashboard) loadLibrary(path string) {
 	items, err := prefs.ReadLibrary(path)
@@ -24,30 +24,100 @@ func (d *dashboard) loadLibrary(path string) {
 	d.profiles.Set(items)
 }
 
-func (d *dashboard) saveProfiles(items []prefs.Profile, message string) {
+func (d *dashboard) saveProfiles(items []prefs.Profile, message string) bool {
+	if d.libraryError {
+		return false
+	}
 	if err := prefs.WriteLibrary(d.libraryPath, items); err != nil {
-		d.notice.Set(err.Error())
-		return
+		d.notice.Set(tr(err.Error()))
+		return false
 	}
 	d.profiles.Set(items)
 	d.notice.Set(message)
 	d.profileName.Set("")
+	return true
 }
 
 func (d *dashboard) applyProfile(p prefs.Profile) {
+	d.candidate.Set(nil)
 	d.theme.Set(p.Theme)
-	d.brightness.Set(float64(p.Brightness))
-	d.palette.Set(p.Style.Palette)
-	d.hideSeconds.Set(p.Style.HideSeconds)
+	if p.Theme == prefs.Layers {
+		d.layers.set(p.Canvas, -1)
+		d.tab.Set(layersTab)
+	}
 	if p.Theme == prefs.Custom {
 		d.media.Set(p.Media.File)
 		d.fit.Set(p.Media.Fit)
 		d.rate.Set(p.Media.Rate)
 		d.once.Set(p.Media.Once)
+		if p.Name == "" {
+			return
+		}
 		d.overlay.Set(p.Style.Overlay)
 		d.placement.Set(p.Style.Placement)
 	}
+	d.brightness.Set(float64(p.Brightness))
+	d.palette.Set(p.Style.Palette)
+	d.hideSeconds.Set(p.Style.HideSeconds)
 	d.notice.Set(tr("已应用「") + p.Name + tr("」"))
+}
+
+func (d *dashboard) snapshot(name string) prefs.Profile {
+	p := prefs.Snapshot(name, d.config())
+	p.Thumbnail = thumbnail(d.previewImage)
+	return p
+}
+func profileMissing(p prefs.Profile) bool {
+	if p.Theme == prefs.Custom {
+		return missingFile(p.Media.File)
+	}
+	if p.Canvas != nil {
+		for _, l := range p.Canvas.Items {
+			if l.Kind == prefs.MediaLayer && (l.File == "" || missingFile(l.File)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+func (d *dashboard) newProfile(blank bool) {
+	name := strings.TrimSpace(d.profileName.Peek())
+	if name == "" {
+		name = bi("画面副本", "Copy")
+		if blank {
+			name = bi("空白画布", "Blank canvas")
+		}
+		name = uniqueName(name, 40, func(v string) bool {
+			return slices.ContainsFunc(d.profiles.Peek(), func(p prefs.Profile) bool { return strings.EqualFold(p.Name, v) })
+		})
+	}
+	p := d.snapshot(name)
+	if blank {
+		cfg := d.config()
+		cfg.Theme = prefs.Layers
+		cfg.Canvas = &prefs.Canvas{Version: 1}
+		p = prefs.Snapshot(name, cfg)
+	}
+	if d.saveProfiles(append([]prefs.Profile{p}, d.profiles.Peek()...), bi("已创建方案", "Profile created")) && blank {
+		d.applyProfile(p)
+	}
+}
+func (d *dashboard) profileList() []prefs.Profile {
+	query := strings.ToLower(strings.TrimSpace(d.search.Get()))
+	list := slices.Clone(d.profiles.Get())
+	if query != "" {
+		list = slices.DeleteFunc(list, func(p prefs.Profile) bool { return !strings.Contains(strings.ToLower(p.Name), query) })
+	}
+	mode := d.sortProfiles.Get()
+	if mode != 0 {
+		slices.SortStableFunc(list, func(a, b prefs.Profile) int {
+			if mode == 2 && a.Theme != b.Theme {
+				return a.Theme - b.Theme
+			}
+			return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+		})
+	}
+	return list
 }
 
 func (d *dashboard) libraryPane() {
@@ -56,11 +126,16 @@ func (d *dashboard) libraryPane() {
 			ui.Text(tr("方案文件读取失败。为保护已有内容，已暂停写入。请检查 profiles.json。")).Style(label)
 			return
 		}
-		section(tr("保存当前画面"))
+		ui.Row().Style(row).Children(func() {
+			section(tr("保存当前画面"))
+			ui.Spacer()
+			button(bi("新建空白", "New canvas")).OnClick(func() { d.newProfile(true) })
+			button(bi("复制当前", "Duplicate")).OnClick(func() { d.newProfile(false) })
+		})
 		ui.Row().Style(row).Children(func() {
 			ui.TextInput(d.profileName).Placeholder(tr("输入方案名称")).Label(tr("方案名称")).Style(s.Grow(1), s.Width(0), s.Height(34), s.FontSize(13))
 			primary(tr("另存为")).Disabled(func() bool { return strings.TrimSpace(d.profileName.Get()) == "" }).OnClick(func() {
-				p := prefs.Snapshot(d.profileName.Peek(), d.config())
+				p := d.snapshot(d.profileName.Peek())
 				d.saveProfiles(append([]prefs.Profile{p}, d.profiles.Peek()...), tr("已保存「")+p.Name+tr("」"))
 			})
 		})
@@ -74,12 +149,27 @@ func (d *dashboard) libraryPane() {
 				ui.Text(tr("在表盘或媒体页调好画面，再为它命名。")).Style(hint)
 			})
 		})
-		ui.For(d.profiles.Get, func(p prefs.Profile) string { return p.Name }, d.profileRow)
+		ui.Show(func() bool { return len(d.profiles.Get()) > 0 }, func() {
+			ui.Row().Style(row).Children(func() {
+				ui.TextInput(d.search).Placeholder(bi("搜索方案", "Search profiles")).Label(bi("搜索方案", "Search profiles")).Style(s.Width(0), s.Grow(1), s.Height(34))
+				optionDropdown(bi("排序", "Sort"), d.sortProfiles, bi("保存顺序", "Saved order"), bi("按名称", "Name"), bi("按类型", "Type")).Style(s.Width(115))
+			})
+		})
+		ui.For(d.profileList, func(p prefs.Profile) string { return p.Name }, d.profileRow)
 	})
 }
 
 func (d *dashboard) profileRow(p prefs.Profile) {
 	updating, removing := ui.NewSignal(false), ui.NewSignal(false)
+	rename := nameDialog(bi("重命名方案", "Rename profile"), p.Name, func(name string) bool {
+		items := slices.Clone(d.profiles.Peek())
+		i := slices.Index(items, p)
+		if i < 0 {
+			return false
+		}
+		items[i].Name = name
+		return d.saveProfiles(items, bi("方案已重命名", "Profile renamed"))
+	})
 	edit := func(remove bool) {
 		items := slices.Clone(d.profiles.Peek())
 		i := slices.Index(items, p)
@@ -90,31 +180,46 @@ func (d *dashboard) profileRow(p prefs.Profile) {
 			d.saveProfiles(slices.Delete(items, i, i+1), tr("已删除方案"))
 			return
 		}
-		items[i] = prefs.Snapshot(p.Name, d.config())
+		items[i] = d.snapshot(p.Name)
 		d.saveProfiles(items, tr("已更新「")+p.Name+tr("」"))
 	}
 	ui.AlertDialog(updating, tr("更新方案"), tr("用当前画面覆盖「")+p.Name+tr("」？"), ui.AlertButton{Label: tr("取消")}, ui.AlertButton{Label: tr("确认更新"), Destructive: true, OnClick: func() { edit(false) }})
 	ui.AlertDialog(removing, tr("删除方案"), tr("删除「")+p.Name+tr("」？媒体原文件会保留。"), ui.AlertButton{Label: tr("取消")}, ui.AlertButton{Label: tr("确认删除"), Destructive: true, OnClick: func() { edit(true) }})
 	ui.Column().Style(s.Padding(12), s.Background(soft), s.Radius(10), s.Gap(9)).Children(func() {
 		ui.Row().Style(row).Children(func() {
+			showThumb(p.Thumbnail, layersIcon)
 			ui.Text(p.Name).Tooltip(p.Name).Style(strong, s.SingleLine(true), s.Width(0), s.Grow(1))
 			ui.Text(func() string {
-				if prefs.Snapshot(p.Name, d.config()) == p {
+				if p.Matches(d.config()) {
 					return tr("当前画面")
 				}
 				return ""
 			}).Style(hint, s.TextColor(accent))
 		})
 		detail := fmt.Sprintf("%s  ·  %d%%  ·  %s", tr(titles[p.Theme]), p.Brightness, []string{tr("薄荷"), tr("冰橙"), tr("日落"), tr("黑白")}[p.Style.Palette])
+		if p.Theme == prefs.Layers && p.Canvas != nil {
+			detail += fmt.Sprintf(bi(" · %d 层", " · %d layers"), len(p.Canvas.Items))
+		}
 		if p.Theme == prefs.Custom {
-			detail += "  ·  " + filepath.Base(p.Media.File)
+			detail += " · " + filepath.Base(p.Media.File)
+		}
+		if profileMissing(p) {
+			ui.Text(bi("有素材缺失，请重新关联后更新方案", "Missing media. Relink and update this profile.")).Style(s.TextColor(s.Palette.Danger), s.FontSize(12))
 		}
 		ui.Text(detail).Tooltip(detail).Style(hint, s.SingleLine(true))
 		ui.Row().Style(row).Children(func() {
-			button(tr("应用")).OnClick(func() { d.applyProfile(p) })
-			button(tr("更新")).OnClick(func() { updating.Set(true) })
+			button(tr("应用")).Style(s.Padding(0, 7)).OnClick(func() {
+				if p.Theme == prefs.Custom {
+					d.tab.Set(mediaTab)
+					d.tryMedia(p)
+					return
+				}
+				d.applyProfile(p)
+			})
+			button(tr("更新")).Style(s.Padding(0, 7)).OnClick(func() { updating.Set(true) })
+			button(bi("重命名", "Rename")).Style(s.Padding(0, 6)).OnClick(rename)
 			ui.Spacer()
-			button(tr("删除")).Style(s.TextColor(s.Palette.Danger)).OnClick(func() { removing.Set(true) })
+			button(tr("删除")).Style(s.Padding(0, 7), s.TextColor(s.Palette.Danger)).OnClick(func() { removing.Set(true) })
 		})
 	})
 }

@@ -88,14 +88,20 @@ func TestUpdatesAndSensors(t *testing.T) {
 	m := sensors.EmptySample(time.Now())
 	cfg := prefs.Settings{Brightness: 100, Sensors: prefs.Sensors{Source: prefs.PawnIO}}
 	d := newDashboard(cfg, status{Sample: m, Preview: render.New().Render(m, 0)})
+	d.guide.elevated = false
+	d.guide.inspect = func() sensors.KernelSupport { return sensors.KernelSupport{Supported: true} }
 	d.change = func(c prefs.Settings) { cfg = c }
 	tt := ui.NewTester(d.view, windowW, windowH)
 	tt.Advance(time.Second)
-	if !tt.HasText("CPU 内核传感器") || !tt.HasText("稍后设置，返回表盘") {
+	if !tt.HasText("采集权限设置") || !tt.HasText("跳过且不再提示") {
 		t.Fatal(tt.Texts())
 	}
 	if path := os.Getenv("TJF_PAGES"); path != "" {
 		saveScreenshot(t, tt, filepath.Join(path, "kernel.png"))
+	}
+	press(t, tt, "去传感器页")
+	if !tt.HasText("CPU 内核传感器") || d.guide.open.Peek() {
+		t.Fatal(tt.Texts())
 	}
 	if err := tt.Click("系统"); err != nil {
 		t.Fatal(err)

@@ -18,8 +18,20 @@ const autoPort = "自动识别"
 var sources = []string{"Windows", "Argus", "", "", "", "PawnIO + Windows"}
 
 type dashboard struct {
+	assets                                        *ui.Signal[[]prefs.Asset]
+	assetPath                                     string
+	assetsError                                   bool
+	search                                        *ui.Signal[string]
+	sortProfiles                                  *ui.Signal[int]
+	probeID                                       int
+	cancelProbe                                   context.CancelFunc
+	layers                                        *layerEditor
+	art                                           *artEditor
 	previewImage                                  *image.RGBA
 	rememberPawn                                  *ui.Signal[bool]
+	guide                                         *pawnGuide
+	saveNow                                       func(prefs.Settings) error
+	candidate                                     *ui.Signal[*prefs.Profile]
 	runAsAdmin, useNVML                           *ui.Signal[bool]
 	language, appearance                          *ui.Signal[int]
 	updates                                       *updateUI
@@ -70,16 +82,18 @@ func newDashboard(c prefs.Settings, st status) *dashboard {
 	if c.Theme == prefs.Custom {
 		tab = mediaTab
 	}
-	if c.Sensors.Source == prefs.PawnIO && !c.RememberPawn {
-		tab = sensorsTab
-	}
 	port := c.Preferred
 	if port == "" {
 		port = tr(autoPort)
 	}
-	return &dashboard{
-		previewImage: preview,
-		runAsAdmin:   ui.NewSignal(c.RunAsAdmin), useNVML: ui.NewSignal(!c.Sensors.DisableNVML),
+	if c.Theme == prefs.Layers {
+		tab = layersTab
+	}
+	return &dashboard{assets: ui.NewSignalFunc([]prefs.Asset(nil), slices.Equal[[]prefs.Asset]), search: ui.NewSignal(""), sortProfiles: ui.NewSignal(0), layers: newLayerEditor(c.Canvas),
+		previewImage: preview, art: newArtEditor(),
+		guide:      newPawnGuide(c.SkipPawnGuide),
+		candidate:  ui.NewSignal[*prefs.Profile](nil),
+		runAsAdmin: ui.NewSignal(c.RunAsAdmin), useNVML: ui.NewSignal(!c.Sensors.DisableNVML),
 		rememberPawn: ui.NewSignal(c.RememberPawn), language: ui.NewSignal(c.Language), appearance: ui.NewSignal(c.Appearance),
 		updates:     newUpdates(c.DisableUpdateChecks, c.Updates),
 		info:        ui.NewSignal(st),
@@ -116,6 +130,7 @@ func (d *dashboard) releasePreview() {
 }
 
 func (d *dashboard) update(st status) {
+	d.finishSelection(st)
 	if d.info.Peek().Sample.Adapters != st.Sample.Adapters {
 		d.gpu.Set(gpuLabel(gpuIndex(d.gpu.Peek()), st.Sample))
 	}
@@ -131,7 +146,7 @@ func (d *dashboard) update(st status) {
 }
 
 func (d *dashboard) do(a action) {
-	if d.busy.Peek() {
+	if d.busy.Peek() || d.art.writing.Peek() {
 		return
 	}
 	d.notice.Set("")
@@ -154,9 +169,10 @@ func (d *dashboard) config() prefs.Settings {
 		port = ""
 	}
 	return prefs.Settings{
-		Updates:      d.updates.options(),
-		RunAsAdmin:   d.runAsAdmin.Get(),
-		RememberPawn: d.rememberPawn.Get(), Language: d.language.Get(), Appearance: d.appearance.Get(),
+		Canvas: d.layers.canvas.Get(), Updates: d.updates.options(),
+		RunAsAdmin:    d.runAsAdmin.Get(),
+		SkipPawnGuide: d.guide.skipped.Get(),
+		RememberPawn:  d.rememberPawn.Get(), Language: d.language.Get(), Appearance: d.appearance.Get(),
 		DisableUpdateChecks: !d.updates.auto.Get(),
 		Theme:               d.theme.Get(), Rotation: d.rotation.Get() * 90, Brightness: int(d.brightness.Get()), Preferred: port,
 		Style:   prefs.Style{Palette: d.palette.Get(), Overlay: d.overlay.Get(), Placement: d.placement.Get(), HideSeconds: d.hideSeconds.Get()},

@@ -16,6 +16,9 @@ import (
 )
 
 type status struct {
+	layerError, missingFont             bool
+	tried                               *prefs.Profile
+	trialError                          string
 	reusable                            bool
 	VideoCache                          media.CacheState
 	Skipped                             time.Duration
@@ -42,7 +45,8 @@ type engine struct {
 	initial   prefs.Settings
 	autoStart bool
 	actions   chan action
-	changes   chan prefs.Settings
+	artJobs   chan artJob
+	changes   chan displayRequest
 	visible   chan bool
 	details   chan bool
 	post      func(status)
@@ -52,7 +56,7 @@ type engine struct {
 }
 
 func newEngine(r *render.Renderer, cfg prefs.Settings) *engine {
-	return &engine{renderer: r, recycled: make(chan *image.RGBA, 1), initial: cfg, autoStart: true, actions: make(chan action, 1), changes: make(chan prefs.Settings, 1),
+	return &engine{artJobs: make(chan artJob, 1), renderer: r, recycled: make(chan *image.RGBA, 1), initial: cfg, autoStart: true, actions: make(chan action, 1), changes: make(chan displayRequest, 1),
 		visible: make(chan bool, 1), details: make(chan bool, 1), scan: panel.Discover, open: panel.Connect, log: eventLog{dir: logDirectory()}}
 }
 
@@ -98,7 +102,9 @@ func (e *encoder) send(w io.Writer, img *image.RGBA, cfg prefs.Settings) error {
 }
 
 type session struct {
-	hiddenFrame *image.RGBA
+	layers        layerSources
+	lastLayerSend time.Time
+	hiddenFrame   *image.RGBA
 	*engine
 	cfg           prefs.Settings
 	st            status
@@ -108,6 +114,7 @@ type session struct {
 	inspectingGPU bool
 	media         media.Player
 	pending       media.Player
+	candidate     *prefs.Profile
 	requested     prefs.Media
 	retry         bool
 
@@ -196,18 +203,24 @@ func (s *session) discover() {
 
 func (s *session) syncSources(ctx context.Context) {
 	pause := !s.shown && s.port == nil
+	s.syncLayers(ctx, pause)
 	// A plain media frame or clock overlay has no sensor consumers in the tray.
 	mediaOnly := s.cfg.Theme == prefs.Custom && (s.cfg.Style.Overlay == 0 || s.cfg.Style.Overlay == 2)
 	// Only the sensors page and overview dial display advanced GPU metrics.
 	req := sensors.Request{
 		Sensors:  s.cfg.Sensors,
 		Pause:    pause || (!s.shown && mediaOnly),
-		BasicGPU: s.cfg.Theme != prefs.Overview && !(s.shown && s.inspectingGPU),
+		BasicGPU: s.cfg.Theme != prefs.Overview && s.cfg.Theme != prefs.Layers && !(s.shown && s.inspectingGPU),
 	}
 	if !s.polling || req != s.lastPoll {
 		latest(s.polls, req)
 		s.lastPoll = req
 		s.polling = true
+	}
+	// An explicit file choice borrows the pending player, without changing
+	// the dial, sensor demand, active player or persisted file until ready.
+	if s.candidate != nil && s.st.tried != s.candidate {
+		return
 	}
 	opts := s.cfg.Media
 	if s.cfg.Theme != prefs.Custom || (pause && (!s.wanted || s.st.Port == "")) || opts.File == "" {
@@ -236,17 +249,30 @@ func (s *session) syncSources(ctx context.Context) {
 
 // Keep the current player running until the replacement produces a frame.
 func (s *session) acceptPending(frame media.Frame) {
+	if frame.Err == nil && frame.Image == nil {
+		return
+	}
+	choosing := s.candidate != nil && s.st.tried != s.candidate
+	if choosing {
+		s.st.tried = s.candidate
+	}
 	if frame.Err != nil {
 		s.pending.Stop()
-		s.st.MediaError = frame.Err.Error()
 		s.record("媒体读取失败")
+		if choosing {
+			s.st.trialError = frame.Err.Error()
+			return
+		}
+		s.st.MediaError = frame.Err.Error()
 		if s.media.Last == nil && s.port == nil {
 			s.wanted = false
 		}
 		return
 	}
-	if frame.Image == nil {
-		return
+	if choosing {
+		s.cfg = withMedia(s.cfg, s.candidate)
+		s.requested = s.cfg.Media
+		s.retry = false
 	}
 	s.media.Stop()
 	s.media, s.pending = s.pending, media.Player{}
@@ -289,6 +315,15 @@ func (s *session) paint(send bool) {
 	} else {
 		s.hiddenFrame = nil
 		img = s.renderer.ComposeInto(spare, m, s.cfg, s.media.Last)
+	}
+	s.st.missingFont = s.renderer.MissingFont && s.cfg.Theme == prefs.Layers
+	if s.port != nil && send && s.cfg.Theme == prefs.Layers {
+		// The UI may submit pointer changes much faster than the panel can accept JPEGs.
+		if time.Since(s.lastLayerSend) < time.Second/15 {
+			send = false
+		} else {
+			s.lastLayerSend = time.Now()
+		}
 	}
 	if s.port != nil && send {
 		if err := s.encoder.send(s.port, img, s.cfg); err != nil {
@@ -357,6 +392,7 @@ func (e *engine) run(parent context.Context) {
 	defer func() {
 		cancel()
 		e.kernel.Stop()
+		s.stopLayers()
 		s.closePort()
 		s.pending.Stop()
 		s.media.Stop()
@@ -407,8 +443,16 @@ func (e *engine) run(parent context.Context) {
 				s.paint(false)
 			}
 			continue
+		case <-s.layers.next:
+			if !s.pollLayers() {
+				continue
+			}
 		case frame := <-s.pending.Frames:
 			s.acceptPending(frame)
+			if !s.shown && s.st.tried != nil {
+				// The UI still needs the result if minimized mid-selection.
+				s.post(s.st)
+			}
 			send = frame.Image != nil
 		case frame := <-s.media.Frames:
 			if s.requested == s.media.Options {
@@ -437,10 +481,11 @@ func (e *engine) run(parent context.Context) {
 			if !visible {
 				go debug.FreeOSMemory()
 			}
-		case cfg := <-s.changes:
-			if !cfg.Valid() {
+		case req := <-s.changes:
+			if !req.Valid() {
 				continue
 			}
+			cfg := s.selectMedia(ctx, req)
 			changedPort := s.cfg.Preferred != cfg.Preferred
 			// Only leaving media can unblock a connection waiting for its first frame.
 			leftMedia := s.cfg.Theme == prefs.Custom && cfg.Theme != prefs.Custom
@@ -452,6 +497,9 @@ func (e *engine) run(parent context.Context) {
 			} else if leftMedia && s.wanted && s.port == nil {
 				s.discover()
 			}
+		case job := <-s.artJobs:
+			s.runArt(ctx, job)
+			continue
 		case a := <-s.actions:
 			s.st.Completed = true
 			switch a {
