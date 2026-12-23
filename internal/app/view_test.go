@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"tianjifeng/internal/media"
 	"tianjifeng/internal/prefs"
 	"tianjifeng/internal/render"
 	"tianjifeng/internal/sensors"
@@ -228,5 +229,24 @@ func TestMediaErrorControls(t *testing.T) {
 	}
 	if len(requested) != 1 || requested[0] != toggleLive {
 		t.Fatal(requested)
+	}
+}
+
+func TestVideoCacheStatus(t *testing.T) {
+	cfg := prefs.Settings{Theme: prefs.Custom, Brightness: 100, Media: prefs.Media{File: "movie.mp4"}}
+	d := newDashboard(cfg, status{Preview: render.New().Base})
+	d.change = func(prefs.Settings) {}
+	d.hasDecoder.Set(true)
+	tt := ui.NewTester(d.view, windowW, windowH)
+	for state, label := range map[media.CacheState]string{
+		media.CacheBuilding:    "正在生成小屏缓存，首次播完后保存。",
+		media.CacheReady:       "小屏缓存已就绪，重播时自动复用。",
+		media.CacheUnavailable: "小屏缓存不可用，继续播放原视频。",
+	} {
+		d.info.Set(status{VideoCache: state})
+		tt.Advance(time.Second)
+		if !tt.HasText(label) {
+			t.Fatal(tt.Texts())
+		}
 	}
 }

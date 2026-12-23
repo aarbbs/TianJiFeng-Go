@@ -183,6 +183,19 @@ func (d *dashboard) mediaPane() {
 			ui.Show(func() bool { return media.IsMovie(d.media.Get()) }, func() {
 				choice(tr("帧率 FPS"), d.rate, "5", "10", "15", "24")
 				toggle(tr("仅播一次"), d.once)
+				ui.Show(func() bool { return d.info.Get().VideoCache != media.CacheOff }, func() {
+					ui.Text(func() string {
+						switch d.info.Get().VideoCache {
+						case media.CacheBuilding:
+							return tr("正在生成小屏缓存，首次播完后保存。")
+						case media.CacheReady:
+							return tr("小屏缓存已就绪，重播时自动复用。")
+						case media.CacheUnavailable:
+							return tr("小屏缓存不可用，继续播放原视频。")
+						}
+						return ""
+					}).Style(hint)
+				})
 			})
 			rule()
 			section(tr("信息叠加"))

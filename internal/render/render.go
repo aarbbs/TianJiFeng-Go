@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
@@ -239,19 +240,33 @@ func Transform(dst, src *image.RGBA, rotation, brightness int) *image.RGBA {
 	for i := range table {
 		table[i] = uint8(i * max(0, min(100, brightness)) / 100)
 	}
-	for y := 0; y < panel.Side; y++ {
-		for x := 0; x < panel.Side; x++ {
-			dx, dy := x, y
-			switch rotation {
-			case 90:
-				dx, dy = panel.Side-1-y, x
-			case 180:
-				dx, dy = panel.Side-1-x, panel.Side-1-y
-			case 270:
-				dx, dy = y, panel.Side-1-x
+	// Walk the input in row order. Resolve rotation once per frame, including
+	// the stride of sub-images. Only the unrotated preview may alias src.
+	const last = panel.Side - 1
+	start, stepX, stepY := 0, 4, dst.Stride
+	switch rotation {
+	case 90:
+		start, stepX, stepY = last*4, dst.Stride, -4
+	case 180:
+		start, stepX, stepY = last*(dst.Stride+4), -4, -dst.Stride
+	case 270:
+		start, stepX, stepY = last*dst.Stride, -dst.Stride, 4
+	}
+	for y := range panel.Side {
+		row := src.Pix[y*src.Stride:][:panel.Side*4]
+		j := start + y*stepY
+		if brightness == 100 {
+			for i := 0; i < len(row); i += 4 {
+				rgb := binary.LittleEndian.Uint32(row[i:])
+				binary.LittleEndian.PutUint32(dst.Pix[j:], rgb|0xff000000)
+				j += stepX
 			}
-			c := src.RGBAAt(x, y)
-			dst.SetRGBA(dx, dy, color.RGBA{table[c.R], table[c.G], table[c.B], 255})
+			continue
+		}
+		for i := 0; i < len(row); i += 4 {
+			p := dst.Pix[j:][:4]
+			p[0], p[1], p[2], p[3] = table[row[i]], table[row[i+1]], table[row[i+2]], 255
+			j += stepX
 		}
 	}
 	return dst

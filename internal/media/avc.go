@@ -10,51 +10,81 @@ import (
 	"time"
 )
 
-// Some DVR captures contain data from the end of the ring buffer in
-// the first samples. Their AVCC sample sizes look normal but the payload
-// begins mid-slice and contains unrelated Annex B frames. Only seek if
-// this specific damage is present and a subsequent IDR is confirmed.
-func recoveryPoint(path string) time.Duration {
+// A long, compact fast-start MP4 can fit in memory as a file, even when
+// thousands of individual 480px frames would exceed the loop budget.
+func inspectMP4(path string, frameLimit time.Duration) (offset time.Duration, buffered []byte) {
 	if !strings.EqualFold(filepath.Ext(path), ".mp4") {
-		return 0
+		return 0, nil
 	}
 	f, e := os.Open(path)
 	if e != nil {
-		return 0
+		return 0, nil
 	}
 	defer f.Close()
 	info, e := f.Stat()
 	if e != nil {
-		return 0
+		return 0, nil
 	}
+	data, fastStart := movieHeader(f, info.Size())
+	if data == nil {
+		return 0, nil
+	}
+	offset = avcStart(f, data)
+	if offset == 0 && fastStart && frameLimit > 0 && info.Size() <= LoopBudget && movieDuration(data) > frameLimit {
+		buf := make([]byte, info.Size())
+		if _, e = f.ReadAt(buf, 0); e == nil {
+			return 0, buf
+		}
+	}
+	return offset, nil
+}
+
+func movieHeader(f io.ReaderAt, length int64) ([]byte, bool) {
 	var head [16]byte
 	var pos int64
+	fastStart := true
 	for range 128 {
-		if _, e = f.ReadAt(head[:], pos); e != nil {
-			return 0
+		if _, e := f.ReadAt(head[:], pos); e != nil {
+			return nil, false
 		}
 		size, header := int64(be(head[:])), int64(8)
 		if size == 1 {
 			size = int64(binary.BigEndian.Uint64(head[8:]))
 			header = 16
 		}
-		if size < header || size > info.Size()-pos {
-			return 0
+		if size < header || size > length-pos {
+			return nil, false
 		}
-		if string(head[4:8]) == "moov" {
+		switch string(head[4:8]) {
+		case "mdat":
+			fastStart = false
+		case "moov":
 			if size > 8<<20 {
-				return 0
+				return nil, false
 			}
 			data := make([]byte, size-header)
-			if _, e = f.ReadAt(data, pos+header); e != nil {
-				return 0
+			if _, e := f.ReadAt(data, pos+header); e != nil {
+				return nil, false
 			}
-			return avcStart(f, data)
+			return data, fastStart
 		}
 		pos += size
 	}
-	return 0
+	return nil, false
 }
+
+func movieDuration(moov []byte) time.Duration {
+	h := box(moov, "mvhd")
+	if len(h) < 20 || h[0] != 0 {
+		return 0
+	}
+	scale, ticks := be(h[12:]), be(h[16:])
+	if scale == 0 || ticks == 0xffffffff {
+		return 0
+	}
+	return time.Duration(ticks) * time.Second / time.Duration(scale)
+}
+
 func be(b []byte) int { return int(binary.BigEndian.Uint32(b)) }
 
 func box(data []byte, name string) []byte {
@@ -77,6 +107,11 @@ func entries(st []byte, name string, width int) []byte {
 	}
 	return b[8 : 8+be(b[4:])*width]
 }
+
+// Some DVR captures contain data from the end of the ring buffer in
+// the first samples. Their AVCC sample sizes look normal but the payload
+// begins mid-slice and contains unrelated Annex B frames. Only seek if
+// this specific damage is present and a subsequent IDR is confirmed.
 func avcStart(f io.ReaderAt, moov []byte) time.Duration {
 	mdia := box(box(moov, "trak"), "mdia")
 	header := box(mdia, "mdhd")

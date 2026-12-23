@@ -26,6 +26,7 @@ func TestFrameBoundariesAndColor(t *testing.T) {
 		t.Fatal(data.Len())
 	}
 	buf := make([]byte, frameBytes)
+	readFrame := framePool(nil).readFrame
 	frames := io.MultiReader(bytes.NewReader(data.Bytes()[:13]), bytes.NewReader(data.Bytes()[13:]), bytes.NewReader(data.Bytes()))
 	for range 2 {
 		frame, err := readFrame(frames, buf)

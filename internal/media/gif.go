@@ -12,6 +12,8 @@ import (
 	"os"
 	"time"
 
+	xdraw "golang.org/x/image/draw"
+
 	"tianjifeng/internal/prefs"
 )
 
@@ -86,7 +88,7 @@ func indexGIF(b []byte) *gifIndex {
 
 var errGIFNeedsDecoder = errors.New("GIF 过大或格式异常，请检查文件或安装 FFmpeg")
 
-func nativeGIF(ctx context.Context, m prefs.Media, push func(Frame) bool) error {
+func (d decoder) nativeGIF(ctx context.Context, m prefs.Media, push func(Frame) bool) error {
 	f, err := os.Open(m.File)
 	if err != nil {
 		return errors.New("无法打开 GIF")
@@ -112,8 +114,15 @@ func nativeGIF(ctx context.Context, m prefs.Media, push func(Frame) bool) error 
 		}
 	}
 	canvas := image.NewRGBA(image.Rect(0, 0, cfg.Width, cfg.Height))
+	src, dst := fitRects(canvas.Bounds(), m.Fit)
+	scale := xdraw.BiLinear.NewScaler(dst.Dx(), dst.Dy(), src.Dx(), src.Dy())
 	var previous *image.RGBA
 	interval := time.Second / time.Duration(m.FPS())
+	p := playback{push: push}
+	var cache loopCache
+	if !m.Once && len(idx.blocks) > 1 {
+		cache.remaining = LoopBudget
+	}
 
 	for {
 		clear(canvas.Pix)
@@ -121,7 +130,6 @@ func nativeGIF(ctx context.Context, m prefs.Media, push func(Frame) bool) error 
 			if ctx.Err() != nil {
 				return nil
 			}
-			now := time.Now()
 			g, j := cached, i
 			if g == nil {
 				g, err = gif.DecodeAll(io.MultiReader(bytes.NewReader(idx.header), bytes.NewReader(block), bytes.NewReader([]byte{0x3b})))
@@ -141,21 +149,21 @@ func nativeGIF(ctx context.Context, m prefs.Media, push func(Frame) bool) error 
 				copy(previous.Pix, canvas.Pix)
 			}
 			draw.Draw(canvas, frame.Bounds(), frame, frame.Bounds().Min, draw.Over)
-			if !push(Frame{Image: FitImage(canvas, m.Fit)}) {
+			img := d.pool.get()
+			draw.Draw(img, img.Bounds(), image.Black, image.Point{}, draw.Src)
+			scale.Scale(img, dst, canvas, src, draw.Over, nil)
+			delay := time.Duration(g.Delay[j]) * 10 * time.Millisecond
+			if delay < 20*time.Millisecond {
+				delay = 100 * time.Millisecond
+			}
+			delay = max(delay, interval)
+			cache.add(img, delay)
+			if !p.show(ctx, Frame{Image: img}, delay) {
 				return nil
 			}
 			if len(idx.blocks) == 1 || m.Once && i == len(idx.blocks)-1 {
 				push(Frame{Ended: true})
 				return nil
-			}
-			delay := time.Duration(g.Delay[j]) * 10 * time.Millisecond
-			if delay < 20*time.Millisecond {
-				delay = 100 * time.Millisecond
-			}
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(max(0, max(delay, interval)-time.Since(now))):
 			}
 			switch g.Disposal[j] {
 			case gif.DisposalPrevious:
@@ -163,6 +171,9 @@ func nativeGIF(ctx context.Context, m prefs.Media, push func(Frame) bool) error 
 			case gif.DisposalBackground:
 				draw.Draw(canvas, frame.Bounds(), image.Transparent, image.Point{}, draw.Src)
 			}
+		}
+		if len(cache.frames) > 0 {
+			return cache.replay(ctx, &p, d.pool, 0)
 		}
 	}
 }

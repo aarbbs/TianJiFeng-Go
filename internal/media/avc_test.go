@@ -21,7 +21,7 @@ func TestAVCRecovery(t *testing.T) {
 		t.Fatal("truncation")
 	}
 	if path := os.Getenv("TJF_DAMAGED_VIDEO"); path != "" {
-		offset := recoveryPoint(path)
+		offset, _ := inspectMP4(path, 0)
 		if offset < 46*time.Second || offset > 48*time.Second {
 			t.Fatal(offset)
 		}

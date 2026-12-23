@@ -117,6 +117,14 @@ func TestPreviewOwnership(t *testing.T) {
 	if len(e.recycled) != 0 {
 		t.Fatal("media returned to renderer")
 	}
+	s.media.Options.File = "movie.mp4"
+	s.media.Last.Pix[0] = 73
+	s.paint(false)
+	s.media.Last.Pix[0] = 0
+	if !frame.reusable || frame.Preview.Pix[0] != 73 {
+		t.Fatal("preview retained the decoder's reusable frame")
+	}
+	e.recycle(frame)
 	s.cfg.Style.Overlay = 2
 	s.paint(false)
 	first := frame

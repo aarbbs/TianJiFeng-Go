@@ -72,7 +72,7 @@ func TestLargeGIFStreamsWithoutFFmpeg(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := 0
-	err := nativeGIF(t.Context(), prefs.Media{File: path, Rate: 3, Fit: 2}, func(f Frame) bool {
+	err := (decoder{}).nativeGIF(t.Context(), prefs.Media{File: path, Rate: 3, Fit: 2}, func(f Frame) bool {
 		if f.Image == nil || f.Image.RGBAAt(0, 0).R != byte(n%2*255) {
 			t.Fatalf("incorrect frame %d", n)
 		}

@@ -17,6 +17,7 @@ import (
 
 type status struct {
 	reusable                            bool
+	VideoCache                          media.CacheState
 	Skipped                             time.Duration
 	Sample                              sensors.Sample
 	Port, Ports, PanelError, MediaError string
@@ -217,6 +218,7 @@ func (s *session) syncSources(ctx context.Context) {
 			s.media.Stop()
 		}
 		s.st.MediaError = ""
+		s.st.VideoCache = media.CacheOff
 		s.st.Ended = false
 		return
 	}
@@ -224,6 +226,7 @@ func (s *session) syncSources(ctx context.Context) {
 		s.pending.Stop()
 		s.requested = opts
 		s.st.MediaError = ""
+		s.st.VideoCache = media.CacheOff
 		if opts != s.media.Options || s.st.Ended || s.retry {
 			s.pending.Start(ctx, opts)
 		}
@@ -247,7 +250,8 @@ func (s *session) acceptPending(frame media.Frame) {
 	}
 	s.media.Stop()
 	s.media, s.pending = s.pending, media.Player{}
-	s.media.Last = frame.Image
+	s.media.Advance(frame.Image)
+	s.st.VideoCache = frame.Cache
 	s.st.Skipped = frame.Skipped
 	s.st.Ended = false
 	s.st.MediaError = ""
@@ -297,7 +301,17 @@ func (s *session) paint(send bool) {
 			// After encoding, a private image can be dimmed in place without rotation.
 			spare = img
 		}
-		s.st.Preview = render.Transform(spare, img, 0, s.cfg.Brightness)
+		if img == s.media.Last && s.cfg.Brightness == 100 && media.IsMovie(s.media.Options.File) {
+			// The next frame releases Last to the decoder. Give the UI its own
+			// reusable buffer even when no overlay or dimming made a copy.
+			if spare == nil {
+				spare = image.NewRGBA(img.Bounds())
+			}
+			copy(spare.Pix, img.Pix)
+			s.st.Preview = spare
+		} else {
+			s.st.Preview = render.Transform(spare, img, 0, s.cfg.Brightness)
+		}
 		s.st.reusable = s.st.Preview != s.media.Last && s.st.Preview != s.renderer.Base
 		s.post(s.st)
 		s.lastPaint = time.Now()
@@ -397,6 +411,9 @@ func (e *engine) run(parent context.Context) {
 			s.acceptPending(frame)
 			send = frame.Image != nil
 		case frame := <-s.media.Frames:
+			if s.requested == s.media.Options {
+				s.st.VideoCache = frame.Cache
+			}
 			if frame.Err != nil {
 				s.st.MediaError = frame.Err.Error()
 				s.st.Ended = true
@@ -409,7 +426,7 @@ func (e *engine) run(parent context.Context) {
 			}
 			if frame.Image != nil {
 				s.st.Skipped = frame.Skipped
-				s.media.Last = frame.Image
+				s.media.Advance(frame.Image)
 			}
 		case s.inspectingGPU = <-e.details:
 			s.syncSources(ctx)

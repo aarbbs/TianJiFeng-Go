@@ -29,6 +29,15 @@ func elevateMain(cfg prefs.Settings) bool {
 	return cfg.RunAsAdmin && !(cfg.Theme == prefs.Custom && media.IsMovie(cfg.Media.File))
 }
 
+func memoryLimit(cfg prefs.Settings) int64 {
+	const normal = 24 << 20
+	if cfg.Theme == prefs.Custom && media.IsMovie(cfg.Media.File) {
+		// Leave room for the compressed frames without continuously forcing GC.
+		return normal + media.LoopBudget
+	}
+	return normal
+}
+
 func ready(relaunched bool) {
 	path := prefs.Path()
 	cfg := prefs.Restore(path, prefs.Settings{Rotation: 270, Brightness: 100, Sensors: prefs.Sensors{Source: prefs.PawnIO}})
@@ -44,6 +53,7 @@ func ready(relaunched bool) {
 		cfg.Theme = prefs.Dual
 		cfg.Sensors.Source = prefs.Auto
 	}
+	debug.SetMemoryLimit(memoryLimit(cfg))
 	current := cfg
 	worker := newEngine(r, cfg)
 	if previewCheck {
@@ -106,6 +116,9 @@ func ready(relaunched bool) {
 		}
 	}
 	d.change = func(cfg prefs.Settings) {
+		if memoryLimit(cfg) != memoryLimit(current) {
+			debug.SetMemoryLimit(memoryLimit(cfg))
+		}
 		current = cfg
 		latest(worker.changes, cfg)
 		if cancelSave != nil {
@@ -225,7 +238,7 @@ func mainWindowKey(preview bool) string {
 }
 
 func Run() {
-	debug.SetMemoryLimit(24 << 20)
+	debug.SetMemoryLimit(memoryLimit(prefs.Settings{}))
 	debug.SetGCPercent(50)
 	mygo.App.SetName(appName)
 	if path := prefs.Path(); path != "" && !previewCheck {
