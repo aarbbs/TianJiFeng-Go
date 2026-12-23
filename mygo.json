@@ -2,7 +2,7 @@
   "name": "TianJiFeng-Go",
   "slug": "tianjifeng-go",
   "identifier": "org.tianjifeng.go",
-  "version": "0.7.0",
+  "version": "1.0.0",
   "description": "承影 4 英寸水冷屏的实时表盘与本地媒体控制器",
   "license": "MIT",
   "icon": "resources/icon.png",

@@ -2,36 +2,34 @@
 
 天极风 Go 是承影 4 英寸水冷屏的开源控制软件，适用于 Windows x64。**无需安装原厂软件，双击免安装版就能显示硬件负载、时钟和本地图片。** 本项目与硬件厂商无隶属关系。
 
-**[下载 v0.7.0 安装版](https://github.com/aarbbs/TianJiFeng-Go/releases/download/v0.7.0/TianJiFeng-Go_0.7.0_x64-setup.exe)** · **[下载免安装版](https://github.com/aarbbs/TianJiFeng-Go/releases/download/v0.7.0/TianJiFeng-Go_0.7.0_x64.exe)** · [使用与迁移](docs/使用说明.md) · [版本记录](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [MIT](LICENSE)
+**[下载 v1.0.0 安装版](https://github.com/aarbbs/TianJiFeng-Go/releases/download/v1.0.0/TianJiFeng-Go_1.0.0_x64-setup.exe)** · **[下载免安装版](https://github.com/aarbbs/TianJiFeng-Go/releases/download/v1.0.0/TianJiFeng-Go_1.0.0_x64.exe)** · [使用与迁移](docs/使用说明.md) · [版本记录](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [MIT](LICENSE)
 
 ## 原厂驱动和 Go 版怎么选？
 
-**Go 版安装包为 5.18 MiB，比原厂小约 97.3%。** 使用承影 4 英寸屏时，可直接下载免安装版试用。播放视频需另装 [FFmpeg](#可选组件)。
+**Go 版安装包为 5.21 MiB，比原厂小约 97.3%。** 使用承影 4 英寸屏时，可直接下载免安装版试用。播放视频需另装 [FFmpeg](#可选组件)。
 
-| 对比项 | [原厂 IPS 屏幕控制软件 1.0.57](https://www.tianjifeng.com/download.html) | [TianJiFeng-Go v0.7.0](https://github.com/aarbbs/TianJiFeng-Go/releases/tag/v0.7.0) |
+| 对比项 | [原厂 IPS 屏幕控制软件 1.0.57](https://www.tianjifeng.com/download.html) | [TianJiFeng-Go v1.0.0](https://github.com/aarbbs/TianJiFeng-Go/releases/tag/v1.0.0) |
 | --- | --- | --- |
 | 适用设备 | 云影 360、月影 360、承影 360 | 承影 4 英寸屏，固件 3.2，480 × 480 |
-| 安装包 | 193.76 MiB | **5.18 MiB** |
-| 程序文件 | 安装目录共 590 个文件，合计 569.85 MiB | 免安装版为 **1 个 EXE**，15.90 MiB |
+| 安装包 | 193.76 MiB | **5.21 MiB** |
+| 程序文件 | 安装目录共 590 个文件，合计 569.85 MiB | 免安装版为 **1 个 EXE**，16.03 MiB |
 | 界面 | Electron，包含浏览器、渲染和 GPU 进程 | Go + MyGo 原生控件，无需 WebView |
 | 硬件监控 | 支持显示[系统状态](https://www.tianjifeng.com/re-men-chan-pin/cheng-ying360)，随附 `SystemInfos.exe` | Windows 读取负载和内存占用，CPU 温度可选 PawnIO 或 Argus |
 | 画面与媒体 | 自带 FFmpeg，提供[承影 360 视频预设素材](https://www.tianjifeng.com/3-download.html) | 内置表盘，支持图片、GIF 和视频，可叠加时钟或负载并保存多套方案 |
 
 ### 运行时资源实测
 
-两款程序在同一台电脑上轮流推送 PNG 图片，画面均叠加 CPU 和 GPU 温度。**本次实测中，Go 版的专用工作集比原厂低约 90.8%，提交大小低约 79.8%。**
+原厂数据沿用此前的真机测试。**Go v1.0.0 安装版待测**，暂不计算本版相对原厂的资源降幅。
 
-| 指标 | 原厂 1.0.57 | Go v0.7.0 安装版 |
+| 指标 | 原厂 1.0.57 | Go v1.0.0 安装版 |
 | --- | ---: | ---: |
-| 进程数 | 7（含 `SystemInfos.exe`） | **1** |
-| 专用工作集 | 497.9 MiB | **46.0 MiB** |
-| 总工作集 | 1,095.2 MiB | 144.6 MiB |
-| 提交大小 | 724.1 MiB | **146.5 MiB** |
-| 专用 GPU 内存 | 39.3 MiB | 25.8 MiB |
+| 进程数 | 7（含 `SystemInfos.exe`） | 待测 |
+| 专用工作集 | 497.9 MiB | 待测 |
+| 总工作集 | 1,095.2 MiB | 待测 |
+| 提交大小 | 724.1 MiB | 待测 |
+| 专用 GPU 内存 | 39.3 MiB | 待测 |
 
-用 Argus 每 5 秒采样一次，按程序汇总主进程和子进程的读数，各取 7 次平均值。总工作集可能重复计入进程间共享的内存。
-
-本次 Go 版开启了「[以管理员身份启动](docs/startup.png)」，主程序直接读取 PawnIO，无需独立采集助手。使用普通权限读取 PawnIO 或播放视频时，进程数和资源占用会变化。
+复测条件为在同一台电脑上轮流推送 PNG 图片，叠加 CPU 和 GPU 温度。Go 版开启「[以管理员身份启动](docs/startup.png)」，由主程序直接读取 PawnIO。使用 Argus 每 5 秒采样一次，汇总主进程和子进程的读数，取 7 次平均值。总工作集可能重复计入进程间共享的内存。
 
 **切换程序前，请先从托盘退出正在推屏的软件。** 两者不能同时占用同一串口。直接关闭 Go 版窗口仍会继续推屏。
 
@@ -50,9 +48,9 @@
 
 | Windows x64 | 发布文件 | 使用方式 |
 | --- | --- | --- |
-| 安装版 | [TianJiFeng-Go_0.7.0_x64-setup.exe](https://github.com/aarbbs/TianJiFeng-Go/releases/download/v0.7.0/TianJiFeng-Go_0.7.0_x64-setup.exe) | 当前用户安装，提供开始菜单、卸载入口和应用内更新 |
-| 免安装版 | [TianJiFeng-Go_0.7.0_x64.exe](https://github.com/aarbbs/TianJiFeng-Go/releases/download/v0.7.0/TianJiFeng-Go_0.7.0_x64.exe) | 单文件，放在固定位置后双击运行 |
-| 完整性校验 | [SHA256SUMS](https://github.com/aarbbs/TianJiFeng-Go/releases/download/v0.7.0/SHA256SUMS) | 两个 EXE、更新清单与签名归档的 SHA-256 摘要 |
+| 安装版 | [TianJiFeng-Go_1.0.0_x64-setup.exe](https://github.com/aarbbs/TianJiFeng-Go/releases/download/v1.0.0/TianJiFeng-Go_1.0.0_x64-setup.exe) | 当前用户安装，提供开始菜单、卸载入口和应用内更新 |
+| 免安装版 | [TianJiFeng-Go_1.0.0_x64.exe](https://github.com/aarbbs/TianJiFeng-Go/releases/download/v1.0.0/TianJiFeng-Go_1.0.0_x64.exe) | 单文件，放在固定位置后双击运行 |
+| 完整性校验 | [SHA256SUMS](https://github.com/aarbbs/TianJiFeng-Go/releases/download/v1.0.0/SHA256SUMS) | 两个 EXE、更新清单与签名归档的 SHA-256 摘要 |
 
 **启动后会自动推屏。** 先退出其他占用串口的程序。只支持 USB `VID_33C3&PID_7796`、型号 `TXW818-ST7701S-4.0inch`、固件 3.2、480 × 480。握手校验通过后才会发送画面。发现多块屏幕时需要选定一块。
 
@@ -60,7 +58,7 @@
 
 - 双环仪表、数字时钟、性能方格和负载条。预览保持正向，设备支持四个旋转方向。
 - 在「表盘」顶部切换内置表盘、媒体和我的方案。可按名称保存、应用、更新和删除多套本机配置。
-- 支持图片、GIF 和静音视频，按屏幕实际尺寸裁切、留边或拉伸。媒体可叠加温度、时钟或负载。
+- 支持图片、GIF 和静音视频，按屏幕实际尺寸裁切、留边或拉伸。媒体可叠加温度、时钟或负载。首次完整播放视频后自动保存小屏副本，重播优先使用缓存。单个视频缓存上限 128 MiB，总容量上限 512 MiB。
 - 界面语言可选自动、中文或 English，外观可选跟随 Windows、浅色或深色，自动恢复上次的窗口大小和位置。登录自启动按需开启，登录启动时自动收起至托盘。
 - 正式发布的安装版支持后台下载、确认后验签更新。免安装版提示前往发布页。支持稳定版和含测试版两种通道。签名安装版可选直连、自动或指定加速代理下载。
 - 日志只保留今天及前两天，每天最多 256 KiB。
@@ -92,4 +90,4 @@
 
 MyGo CLI 由 `go.mod` 固定版本。制作安装包需要 NSIS，MyGo 在本机缺少时尝试下载并校验。原命令 `go run ./tools/release` 仍默认不绑定仓库，直接输出到 `dist`。更多选项见[打包说明](CONTRIBUTING.md#打包)。
 
-本版的真机推屏、视频播放和断线重连仍需回归验证。
+本版已通过视频播放与缓存测试，真机推屏和断线重连待复测。

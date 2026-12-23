@@ -9,7 +9,7 @@ import (
 	"tianjifeng/internal/updates"
 )
 
-const Version = "0.7.0"
+const Version = "1.0.0"
 
 // Persisted IDs remain stable across upgrades. ID 2 is retired in both sets.
 const (
