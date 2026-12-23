@@ -380,7 +380,7 @@ func (d decoder) runFFmpeg(ctx context.Context, m prefs.Media, input ffmpegInput
 		return errors.New("视频帧不完整或格式异常，已暂停播放")
 	}
 	if frames == 0 && cmd.ProcessState != nil && uint32(cmd.ProcessState.ExitCode()) == uint32(windows.STATUS_DLL_INIT_FAILED) {
-		return errors.New("FFmpeg 初始化失败 (0xc0000142)，请保留所选视频，从托盘退出后双击程序重新启动")
+		return errors.New("FFmpeg 初始化失败 (0xc0000142)，请尝试关闭「以管理员身份启动」，从托盘退出后正常启动")
 	}
 	if frames == 0 && (input.accel || input.buffered != nil) {
 		return errRetrySoftware

@@ -6,6 +6,8 @@ import (
 	"strconv"
 
 	"golang.org/x/sys/windows"
+
+	"tianjifeng/internal/prefs"
 )
 
 const adminLaunch = "--admin-launch"
@@ -47,8 +49,10 @@ func waitForLauncher() bool {
 	return true
 }
 
-func requestElevation(enabled, elevated, relaunched, login bool, launch func(bool) error) (quit, declined bool) {
-	if !enabled || elevated {
+// Restoring media must not change the startup privilege choice. An elevated
+// main process reads PawnIO directly even when FFmpeg is needed.
+func requestElevation(cfg prefs.Settings, preview, elevated, relaunched, login bool, launch func(bool) error) (quit, declined bool) {
+	if !cfg.RunAsAdmin || preview || elevated {
 		return false, false
 	}
 	if relaunched || launch(login) != nil {

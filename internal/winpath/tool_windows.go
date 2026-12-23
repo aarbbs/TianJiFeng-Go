@@ -15,6 +15,9 @@ func StartDecoder(cmd *exec.Cmd) error { return startTool(cmd, true) }
 
 func startTool(cmd *exec.Cmd, decoder bool) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if decoder {
+		cmd.SysProcAttr.CreationFlags = windows.CREATE_NO_WINDOW
+	}
 	current := windows.GetCurrentProcessToken()
 	elevated, err := tokenElevated(current)
 	if err != nil {
@@ -22,7 +25,7 @@ func startTool(cmd *exec.Cmd, decoder bool) error {
 	}
 	if elevated {
 		user, err := current.GetLinkedToken()
-		if decoder && err == nil {
+		if err == nil {
 			// A linked identification token cannot be used with CreateProcessAsUser.
 			var kind, n uint32
 			err = windows.GetTokenInformation(user, windows.TokenType, (*byte)(unsafe.Pointer(&kind)), 4, &n)
@@ -33,8 +36,8 @@ func startTool(cmd *exec.Cmd, decoder bool) error {
 				}
 			}
 		}
-		if decoder && (err == windows.ERROR_NO_SUCH_LOGON_SESSION || err == windows.ERROR_BAD_IMPERSONATION_LEVEL || err == windows.ERROR_BAD_TOKEN_TYPE) {
-			user, err = restrictedDecoderToken()
+		if err == windows.ERROR_BAD_TOKEN_TYPE || err == windows.ERROR_BAD_IMPERSONATION_LEVEL || (decoder && err == windows.ERROR_NO_SUCH_LOGON_SESSION) {
+			user, err = restrictedToolToken()
 		}
 		if err != nil {
 			return err
@@ -46,11 +49,11 @@ func startTool(cmd *exec.Cmd, decoder bool) error {
 
 // StartRestrictedDecoder retries a rejected linked token with a fresh primary token.
 func StartRestrictedDecoder(cmd *exec.Cmd) error {
-	user, err := restrictedDecoderToken()
+	user, err := restrictedToolToken()
 	if err != nil {
 		return err
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	return startWithToken(cmd, user)
 }
 
@@ -75,9 +78,9 @@ func tokenElevated(t windows.Token) (bool, error) {
 
 var createRestrictedToken = windows.NewLazySystemDLL("advapi32.dll").NewProc("CreateRestrictedToken")
 
-// With UAC disabled an interactive administrator may have no linked token.
-// Drop privileges and administrator membership before launching the decoder.
-func restrictedDecoderToken() (windows.Token, error) {
+// An interactive administrator may have no usable linked primary token.
+// Drop privileges and administrator membership before launching a tool.
+func restrictedToolToken() (windows.Token, error) {
 	var current, child windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_DUPLICATE|windows.TOKEN_ADJUST_DEFAULT|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_QUERY, &current); err != nil {
 		return 0, err
@@ -115,5 +118,34 @@ func restrictedDecoderToken() (windows.Token, error) {
 		child.Close()
 		return 0, err
 	}
+	if err := setToolDefaults(child); err != nil {
+		child.Close()
+		return 0, err
+	}
 	return child, nil
+}
+
+// A token derived from an elevated process can still default to ownership
+// and access by Administrators. Once that group is disabled, DLL startup
+// can fail with STATUS_DLL_INIT_FAILED. Change only the child token's
+// defaults for new objects, leaving the desktop and existing ACLs alone.
+func setToolDefaults(child windows.Token) error {
+	user, err := child.GetTokenUser()
+	if err != nil {
+		return err
+	}
+	owner := user.User.Sid
+	sd, err := windows.SecurityDescriptorFromString("D:(A;;GA;;;SY)(A;;GA;;;" + owner.String() + ")")
+	if err != nil {
+		return err
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	// TOKEN_OWNER and TOKEN_DEFAULT_DACL each contain a single pointer.
+	if err := windows.SetTokenInformation(child, windows.TokenOwner, (*byte)(unsafe.Pointer(&owner)), uint32(unsafe.Sizeof(owner))); err != nil {
+		return err
+	}
+	return windows.SetTokenInformation(child, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&acl)), uint32(unsafe.Sizeof(acl)))
 }

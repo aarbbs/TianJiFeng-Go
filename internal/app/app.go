@@ -22,13 +22,6 @@ const appName = "天极风 Go"
 
 var previewCheck bool
 
-// A restricted child of an elevated GUI can fail DLL initialization before
-// FFmpeg reaches main. Keep movie playback in the original desktop session.
-// resumeKernel handles any remembered PawnIO authorization independently.
-func elevateMain(cfg prefs.Settings) bool {
-	return cfg.RunAsAdmin && !(cfg.Theme == prefs.Custom && media.IsMovie(cfg.Media.File))
-}
-
 func memoryLimit(cfg prefs.Settings) int64 {
 	const normal = 24 << 20
 	if cfg.Theme == prefs.Custom && media.IsMovie(cfg.Media.File) {
@@ -42,7 +35,7 @@ func ready(relaunched bool) {
 	path := prefs.Path()
 	cfg := prefs.Restore(path, prefs.Settings{Rotation: 270, Brightness: 100, Sensors: prefs.Sensors{Source: prefs.PawnIO}})
 	login := mygo.App.WasOpenedAtLogin()
-	quit, declined := requestElevation(elevateMain(cfg) && !previewCheck, windows.GetCurrentProcessToken().IsElevated(), relaunched, login, elevate)
+	quit, declined := requestElevation(cfg, previewCheck, windows.GetCurrentProcessToken().IsElevated(), relaunched, login, elevate)
 	if quit {
 		mygo.App.Quit()
 		return

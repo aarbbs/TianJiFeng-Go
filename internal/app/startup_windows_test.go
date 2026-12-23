@@ -24,7 +24,7 @@ func TestAdminLaunch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
-			quit, declined := requestElevation(tc.enable, tc.elevated, tc.relaunched, tc.login, func(login bool) error {
+			quit, declined := requestElevation(prefs.Settings{RunAsAdmin: tc.enable}, false, tc.elevated, tc.relaunched, tc.login, func(login bool) error {
 				if called || login != tc.login {
 					t.Fatal("unexpected elevation")
 				}
@@ -61,25 +61,24 @@ func TestResourceSettings(t *testing.T) {
 	}
 }
 
-func TestMovieStartupUsesDesktopSession(t *testing.T) {
-	cfg := prefs.Settings{RunAsAdmin: true, RememberPawn: true, Theme: prefs.Custom, Sensors: prefs.Sensors{Source: prefs.PawnIO}}
-	for _, file := range []string{"recording.MP4", "clip.mkv", "animation.gif"} {
+func TestMediaStartupRespectsAdminChoice(t *testing.T) {
+	cfg := prefs.Settings{RememberPawn: true, Theme: prefs.Custom, Sensors: prefs.Sensors{Source: prefs.PawnIO}}
+	for _, file := range []string{"recording.MP4", "clip.mkv", "animation.gif", "still.png"} {
 		cfg.Media.File = file
-		if elevateMain(cfg) {
-			t.Fatal("unexpected GUI elevation", file)
+		for _, tc := range []struct{ enabled, preview, want bool }{
+			{true, false, true},
+			{false, false, false},
+			{true, true, false},
+		} {
+			cfg.RunAsAdmin = tc.enabled
+			called := false
+			quit, declined := requestElevation(cfg, tc.preview, false, false, false, func(bool) error {
+				called = true
+				return nil
+			})
+			if called != tc.want || quit != tc.want || declined {
+				t.Fatal(file, tc, called, quit, declined)
+			}
 		}
-	}
-	cfg.Theme = prefs.Clock
-	if !elevateMain(cfg) {
-		t.Fatal("inactive media suppressed elevation")
-	}
-	cfg.Theme = prefs.Custom
-	cfg.Media.File = "still.png"
-	if !elevateMain(cfg) {
-		t.Fatal("still image suppressed elevation")
-	}
-	cfg.RunAsAdmin = false
-	if elevateMain(cfg) {
-		t.Fatal("unexpected GUI elevation")
 	}
 }
