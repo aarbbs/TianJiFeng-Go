@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"image"
 	"os"
 	"os/exec"
@@ -19,6 +20,21 @@ import (
 	"tianjifeng/internal/prefs"
 	"tianjifeng/internal/winpath"
 )
+
+// Package managers may put a launcher ahead of the real decoder on PATH.
+// Reproduce its inherited pipes even on machines with a direct installation.
+func TestFFmpegLauncher(t *testing.T) {
+	if os.Getenv("TJF_TEST_FFMPEG_LAUNCHER") != "1" {
+		t.Skip("subprocess helper")
+	}
+	cmd := exec.Command(DecoderPath(), flag.Args()...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	if cmd.Run() != nil {
+		os.Exit(1)
+	}
+	os.Exit(0) // Do not append test output to the BMP stream.
+}
 
 func TestFFmpegPlayback(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
@@ -97,11 +113,26 @@ func TestFFmpegPlayback(t *testing.T) {
 	})
 	t.Run("CancelBuilding", func(t *testing.T) {
 		dir := t.TempDir()
+		launcher, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
 		var p Player
-		p.start(ctx, prefs.Media{File: path}, decoder{cacheDir: dir, startTool: winpath.StartDecoder})
+		p.start(ctx, prefs.Media{File: path}, decoder{cacheDir: dir, startTool: func(cmd *exec.Cmd) error {
+			cmd.Path = launcher
+			cmd.Args = append([]string{launcher, "-test.run=^TestFFmpegLauncher$", "--"}, cmd.Args[1:]...)
+			cmd.Env = append(os.Environ(), "TJF_TEST_FFMPEG_LAUNCHER=1")
+			return winpath.StartDecoder(cmd)
+		}})
 		select {
 		case f := <-p.Frames:
-			p.Stop()
+			stopped := make(chan struct{})
+			go func() { p.Stop(); close(stopped) }()
+			select {
+			case <-stopped:
+			case <-time.After(5 * time.Second):
+				t.Fatal("stopping the launcher left decoder pipes open")
+			}
 			if f.Cache != CacheBuilding {
 				t.Fatal(f.Err, f.Cache)
 			}

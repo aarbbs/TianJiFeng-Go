@@ -332,6 +332,8 @@ func (d decoder) runFFmpeg(ctx context.Context, m prefs.Media, input ffmpegInput
 	// A failed Cmd.Start closes its pipes. Rebuild both for the single retry.
 	for attempt, start := range []func(*exec.Cmd) error{d.startTool, winpath.StartRestrictedDecoder} {
 		cmd = exec.CommandContext(childCtx, input.bin, args...)
+		// A PATH launcher can exit while a descendant still owns stderr or stdin.
+		cmd.WaitDelay = time.Second
 		cmd.Stderr = &stderr
 		if input.buffered != nil {
 			cmd.Stdin = bytes.NewReader(input.buffered)
@@ -339,6 +341,13 @@ func (d decoder) runFFmpeg(ctx context.Context, m prefs.Media, input ffmpegInput
 		pipe, err = cmd.StdoutPipe()
 		if err != nil {
 			return errors.New("无法创建解码管道")
+		}
+		// Stop reading immediately on cancellation. Killing only the launcher
+		// leaves FFmpeg blocked writing a frame while Wait drains stderr.
+		kill := cmd.Cancel
+		cmd.Cancel = func() error {
+			pipe.Close()
+			return kill()
 		}
 		if err = start(cmd); err == nil {
 			break
