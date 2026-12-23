@@ -309,7 +309,7 @@ func (d *dashboard) footer() {
 			return tr("开始推屏")
 		}).Style(s.Width(124), s.Height(42), s.FontSize(15), s.Radius(10)).Disabled(func() bool {
 			st := d.info.Get()
-			return d.busy.Get() || !st.Waiting && !st.Live && (st.Port == "" || d.theme.Get() == prefs.Custom && (d.media.Get() == "" || st.MediaError != ""))
+			return d.busy.Get() || !st.Waiting && !st.Live && (st.Port == "" || d.theme.Get() == prefs.Custom && d.media.Get() == "")
 		}).OnClick(func() { d.do(toggleLive) })
 	})
 }

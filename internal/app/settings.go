@@ -66,7 +66,7 @@ func (d *dashboard) systemPane() {
 				if windows.GetCurrentProcessToken().IsElevated() {
 					access = tr("当前为管理员权限。")
 				}
-				setting(shieldIcon, tr("以管理员身份启动"), access+tr("开启后下次启动请求 UAC，主程序将以管理员权限运行并直接读取 PawnIO。"), func() {
+				setting(shieldIcon, tr("以管理员身份启动"), access+tr("开启后主程序请求管理员权限。启动时播放视频或 GIF 时，仅已授权的 PawnIO 采集助手请求提权。"), func() {
 					settingSwitch(tr("以管理员身份启动"), d.runAsAdmin)
 				})
 				setting(displayIcon, tr("JPEG 编码"), tr("单帧最大 80 KiB。超出时自动降低编码质量。"), func() {

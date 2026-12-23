@@ -131,8 +131,11 @@ func (d *dashboard) outputControls() {
 }
 
 func (d *dashboard) decoderHelp() {
-	ui.Show(func() bool { return !d.hasDecoder.Get() }, func() {
+	ui.Show(func() bool { return !d.hasDecoder.Get() || d.info.Get().MediaError != "" }, func() {
 		ui.Column().Style(s.Padding(12), s.Radius(10), s.Background(soft), s.Gap(8)).Children(func() {
+			ui.Show(func() bool { return d.info.Get().MediaError != "" }, func() {
+				ui.Text(func() string { return tr(d.info.Get().MediaError) }).Style(label)
+			})
 			ui.Text(tr("图片和普通 GIF 可直接播放。视频和超大文件需要 FFmpeg。")).Style(label)
 			ui.Row().Style(row).Children(func() {
 				button(tr("获取 FFmpeg")).OnClick(func() {

@@ -20,6 +20,7 @@ import (
 	"golang.org/x/image/bmp"
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
+	"golang.org/x/sys/windows"
 
 	"tianjifeng/internal/panel"
 	"tianjifeng/internal/prefs"
@@ -158,7 +159,7 @@ type decoder struct {
 }
 
 func Decode(ctx context.Context, m prefs.Media, out chan<- Frame) error {
-	return decoder{startTool: winpath.StartTool}.decode(ctx, m, out)
+	return decoder{startTool: winpath.StartDecoder}.decode(ctx, m, out)
 }
 
 func (d decoder) decode(ctx context.Context, m prefs.Media, out chan<- Frame) error {
@@ -188,10 +189,17 @@ func (d decoder) decode(ctx context.Context, m prefs.Media, out chan<- Frame) er
 			return nil
 		}
 	}
+	gif := strings.EqualFold(filepath.Ext(m.File), ".gif")
+	if gif {
+		err := nativeGIF(ctx, m, push)
+		if !errors.Is(err, errGIFNeedsDecoder) || ctx.Err() != nil {
+			return err
+		}
+	}
 	bin := DecoderPath()
 	if bin == "" {
-		if strings.EqualFold(filepath.Ext(m.File), ".gif") {
-			return nativeGIF(ctx, m, push)
+		if gif {
+			return errGIFNeedsDecoder
 		}
 		return errors.New("视频和超大图片需要 FFmpeg，请到媒体页查看")
 	}
@@ -210,6 +218,14 @@ func (d decoder) decode(ctx context.Context, m prefs.Media, out chan<- Frame) er
 	return nil
 }
 
+// Drain stderr throughout playback without retaining an unbounded error log.
+type decoderLog []byte
+
+func (l *decoderLog) Write(p []byte) (int, error) {
+	*l = append(*l, p[:min(len(p), 2048-len(*l))]...)
+	return len(p), nil
+}
+
 func (d decoder) decodeFFmpeg(ctx context.Context, m prefs.Media, bin string, video bool, offset time.Duration, push func(Frame) bool) error {
 	args := []string{"-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-fflags", "+discardcorrupt", "-threads", "2", "-filter_threads", "1"}
 	if offset > 0 {
@@ -224,14 +240,30 @@ func (d decoder) decodeFFmpeg(ctx context.Context, m prefs.Media, bin string, vi
 	args = append(args, "-threads", "1", "-c:v", "bmp", "-pix_fmt", "bgr24", "-f", "image2pipe", "pipe:1")
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(childCtx, bin, args...)
-	pipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return errors.New("无法创建解码管道")
-	}
-	if err = d.startTool(cmd); err != nil {
+	var stderr decoderLog
+	var cmd *exec.Cmd
+	var pipe io.ReadCloser
+	var err error
+	// A failed Cmd.Start closes its pipes. Rebuild both for the single retry.
+	for attempt, start := range []func(*exec.Cmd) error{d.startTool, winpath.StartRestrictedDecoder} {
+		cmd = exec.CommandContext(childCtx, bin, args...)
+		cmd.Stderr = &stderr
+		pipe, err = cmd.StdoutPipe()
+		if err != nil {
+			return errors.New("无法创建解码管道")
+		}
+		if err = start(cmd); err == nil {
+			break
+		}
 		pipe.Close()
-		return errors.New("无法启动 FFmpeg")
+		if attempt == 0 && errors.Is(err, windows.ERROR_BAD_IMPERSONATION_LEVEL) && ctx.Err() == nil {
+			continue
+		}
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			err = pathErr.Err
+		}
+		return fmt.Errorf("无法启动 FFmpeg：%w", err)
 	}
 	// Pipe backpressure bounds CPU and RAM even for 4K input. No full-resolution
 	// video frame crosses the process boundary.
@@ -274,8 +306,19 @@ func (d decoder) decodeFFmpeg(ctx context.Context, m prefs.Media, bin string, vi
 	if err != nil && err != io.EOF {
 		return errors.New("视频帧不完整或格式异常，已暂停播放")
 	}
+	if frames == 0 && cmd.ProcessState != nil && uint32(cmd.ProcessState.ExitCode()) == uint32(windows.STATUS_DLL_INIT_FAILED) {
+		return errors.New("FFmpeg 初始化失败 (0xc0000142)，请保留所选视频，从托盘退出后双击程序重新启动")
+	}
 	if frames == 0 || waitErr != nil || err != io.EOF {
-		return errors.New("FFmpeg 解码失败，请检查文件")
+		detail := strings.TrimSpace(strings.ToValidUTF8(string(stderr), "�"))
+		detail = strings.ReplaceAll(detail, m.File, filepath.Base(m.File))
+		if waitErr != nil {
+			detail = strings.TrimSpace(waitErr.Error() + " " + detail)
+		}
+		if detail == "" {
+			detail = "0 frames"
+		}
+		return fmt.Errorf("FFmpeg 解码失败：%s", detail)
 	}
 	return nil
 }
@@ -297,7 +340,7 @@ func (p *Player) Stop() {
 }
 
 func (p *Player) Start(ctx context.Context, m prefs.Media) {
-	p.start(ctx, m, decoder{startTool: winpath.StartTool})
+	p.start(ctx, m, decoder{startTool: winpath.StartDecoder})
 }
 
 func (p *Player) start(ctx context.Context, m prefs.Media, d decoder) {

@@ -60,3 +60,26 @@ func TestResourceSettings(t *testing.T) {
 		t.Fatal(c)
 	}
 }
+
+func TestMovieStartupUsesDesktopSession(t *testing.T) {
+	cfg := prefs.Settings{RunAsAdmin: true, RememberPawn: true, Theme: prefs.Custom, Sensors: prefs.Sensors{Source: prefs.PawnIO}}
+	for _, file := range []string{"recording.MP4", "clip.mkv", "animation.gif"} {
+		cfg.Media.File = file
+		if elevateMain(cfg) {
+			t.Fatal("unexpected GUI elevation", file)
+		}
+	}
+	cfg.Theme = prefs.Clock
+	if !elevateMain(cfg) {
+		t.Fatal("inactive media suppressed elevation")
+	}
+	cfg.Theme = prefs.Custom
+	cfg.Media.File = "still.png"
+	if !elevateMain(cfg) {
+		t.Fatal("still image suppressed elevation")
+	}
+	cfg.RunAsAdmin = false
+	if elevateMain(cfg) {
+		t.Fatal("unexpected GUI elevation")
+	}
+}

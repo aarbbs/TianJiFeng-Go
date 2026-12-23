@@ -207,3 +207,26 @@ func TestDecoderGuidanceAndActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMediaErrorControls(t *testing.T) {
+	cfg := prefs.Settings{Theme: prefs.Custom, Brightness: 100, Media: prefs.Media{File: "movie.mp4"}}
+	d := newDashboard(cfg, status{Port: "COM3", MediaError: "无法启动 FFmpeg：test", Preview: render.New().Base})
+	d.change = func(prefs.Settings) {}
+	d.hasDecoder.Set(true)
+	var requested []action
+	d.request = func(a action) { requested = append(requested, a) }
+	tt := ui.NewTester(d.view, windowW, windowH)
+	if err := tt.Click("媒体"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if _, ok := tt.Find("重新检测解码器"); !ok {
+		t.Fatal(tt.Texts())
+	}
+	if err := tt.Click("开始推屏"); err != nil {
+		t.Fatal(err)
+	}
+	if len(requested) != 1 || requested[0] != toggleLive {
+		t.Fatal(requested)
+	}
+}

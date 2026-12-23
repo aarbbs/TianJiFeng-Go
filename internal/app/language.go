@@ -24,6 +24,12 @@ func tr(s string) string {
 	if !useEnglish.Load() {
 		return s
 	}
+	if reason, ok := strings.CutPrefix(s, "FFmpeg 解码失败："); ok {
+		return "FFmpeg decoding failed: " + reason
+	}
+	if reason, ok := strings.CutPrefix(s, "无法启动 FFmpeg："); ok {
+		return english["无法启动 FFmpeg"] + ": " + reason
+	}
 	if t, ok := english[s]; ok {
 		return t
 	}
@@ -34,11 +40,12 @@ func tr(s string) string {
 }
 
 var english = map[string]string{
+	"FFmpeg 初始化失败 (0xc0000142)，请保留所选视频，从托盘退出后双击程序重新启动": "FFmpeg initialization failed (0xc0000142). Keep the video selected, exit from the tray and relaunch normally.",
 	"以管理员身份启动":  "Run as administrator",
 	"当前为普通权限。":  "Running with standard access. ",
 	"当前为管理员权限。": "Running as administrator. ",
-	"开启后下次启动请求 UAC，主程序将以管理员权限运行并直接读取 PawnIO。": "When enabled, the next launch requests UAC approval to run elevated and read PawnIO directly.",
-	"未获得管理员权限，本次以普通权限运行。":                     "Administrator access was not granted. Running with standard access this time.",
+	"开启后主程序请求管理员权限。启动时播放视频或 GIF 时，仅已授权的 PawnIO 采集助手请求提权。": "Requests elevation at launch. When resuming video or GIF playback, only the authorized PawnIO helper requests elevation.",
+	"未获得管理员权限，本次以普通权限运行。":                                 "Administrator access was not granted. Running with standard access this time.",
 	"使用 NVIDIA NVML": "Use NVIDIA NVML",
 	"Windows 仅使用 WDDM，部分显卡读数可能不可用。": "Windows will use WDDM only. Some GPU readings may be unavailable.",
 	"表盘样式": "Dial style",

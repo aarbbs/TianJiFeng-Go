@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/gif"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -30,17 +31,55 @@ func TestGIFWithoutDecoder(t *testing.T) {
 	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var frames []Frame
-	err := nativeGIF(t.Context(), prefs.Media{File: path, Once: true, Rate: 3}, func(f Frame) bool { frames = append(frames, f); return true })
-	if err != nil || len(frames) != 3 || !frames[2].Ended || frames[1].Image.Bounds().Dx() != 480 || frames[1].Image.RGBAAt(1, 1).R != 255 {
-		t.Fatal(frames, err)
+	d := decoder{startTool: func(*exec.Cmd) error { t.Fatal("small GIF launched FFmpeg"); return nil }}
+	frames := make(chan Frame, 3)
+	err := d.decode(t.Context(), prefs.Media{File: path, Once: true, Rate: 3}, frames)
+	if err != nil || len(frames) != 3 {
+		t.Fatal(len(frames), err)
+	}
+	first, second, end := <-frames, <-frames, <-frames
+	if first.Image.Bounds().Dx() != 480 || second.Image.RGBAAt(1, 1).R != 255 || !end.Ended {
+		t.Fatal("unexpected GIF frames")
 	}
 	b := buf.Bytes()
-	if smallGIF(b[:len(b)-1]) {
+	if indexGIF(b[:len(b)-1]) != nil {
 		t.Fatal("truncation")
 	}
 	copy(b[6:10], []byte{255, 255, 255, 255})
-	if smallGIF(b) {
+	if indexGIF(b) != nil {
 		t.Fatal("unbounded canvas")
+	}
+}
+
+func TestLargeGIFStreamsWithoutFFmpeg(t *testing.T) {
+	palette := color.Palette{color.Black, color.White}
+	black := image.NewPaletted(image.Rect(0, 0, 800, 600), palette)
+	white := image.NewPaletted(black.Bounds(), palette)
+	for i := range white.Pix {
+		white.Pix[i] = 1
+	}
+	g := gif.GIF{}
+	for i := range 48 {
+		g.Image = append(g.Image, []*image.Paletted{black, white}[i%2])
+		g.Delay = append(g.Delay, 4)
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, &g); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "大动画.gif")
+	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	err := nativeGIF(t.Context(), prefs.Media{File: path, Rate: 3, Fit: 2}, func(f Frame) bool {
+		if f.Image == nil || f.Image.RGBAAt(0, 0).R != byte(n%2*255) {
+			t.Fatalf("incorrect frame %d", n)
+		}
+		n++
+		return n < 49
+	})
+	if err != nil || n != 49 {
+		t.Fatal(n, err)
 	}
 }

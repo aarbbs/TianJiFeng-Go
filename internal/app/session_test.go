@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"image"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -205,5 +206,59 @@ func TestSettingsMigration(t *testing.T) {
 	got := prefs.Restore(file, prefs.Settings{})
 	if got.Theme != 1 || got.Rotation != 270 || got.Brightness != 80 {
 		t.Fatal(got)
+	}
+}
+
+func TestMediaReplacementAndRetry(t *testing.T) {
+	cfg := prefs.Settings{Theme: prefs.Custom, Brightness: 100}
+	e := newEngine(render.New(), cfg)
+	e.log.dir = ""
+	e.post = func(status) {}
+	port := new(mockPanel)
+	s := session{engine: e, cfg: cfg, shown: true, wanted: true, port: port, polls: make(chan sensors.Request, 1)}
+	defer s.media.Stop()
+	defer s.pending.Stop()
+	next := func() {
+		t.Helper()
+		s.syncSources(t.Context())
+		select {
+		case f := <-s.pending.Frames:
+			s.acceptPending(f)
+		case <-time.After(3 * time.Second):
+			t.Fatal("no decoder result")
+		}
+	}
+	var data bytes.Buffer
+	if err := png.Encode(&data, e.renderer.Base); err != nil {
+		t.Fatal(err)
+	}
+	good := filepath.Join(t.TempDir(), "first.png")
+	if err := os.WriteFile(good, data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.Media.File = good
+	next()
+	last := s.media.Last
+	if last == nil {
+		t.Fatal(s.st.MediaError)
+	}
+	bad := good + ".png"
+	s.cfg.Media.File = bad
+	next()
+	s.syncSources(t.Context())
+	if s.st.MediaError == "" || s.media.Last != last || s.media.Options.File != good || s.pending.Active() {
+		t.Fatal("failed selection displaced the active media or retried automatically")
+	}
+	s.paint(true)
+	if port.Len() < 100 {
+		t.Fatal("previous frame was not sent")
+	}
+	if err := os.WriteFile(bad, data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.retry = true
+	next()
+	if s.st.MediaError != "" || s.media.Options.File != bad || s.media.Last == last {
+		t.Fatal("retry did not activate repaired file")
 	}
 }

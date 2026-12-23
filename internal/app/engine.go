@@ -106,6 +106,9 @@ type session struct {
 	wanted, shown bool
 	inspectingGPU bool
 	media         media.Player
+	pending       media.Player
+	requested     prefs.Media
+	retry         bool
 
 	polls     chan sensors.Request
 	lastPoll  sensors.Request
@@ -207,6 +210,9 @@ func (s *session) syncSources(ctx context.Context) {
 	}
 	opts := s.cfg.Media
 	if s.cfg.Theme != prefs.Custom || (pause && (!s.wanted || s.st.Port == "")) || opts.File == "" {
+		s.pending.Stop()
+		s.requested = prefs.Media{}
+		s.retry = false
 		if s.media.Active() {
 			s.media.Stop()
 		}
@@ -214,11 +220,39 @@ func (s *session) syncSources(ctx context.Context) {
 		s.st.Ended = false
 		return
 	}
-	if opts != s.media.Options {
-		s.st.Skipped = 0
-		s.media.Start(ctx, opts)
+	if opts != s.requested || s.retry {
+		s.pending.Stop()
+		s.requested = opts
 		s.st.MediaError = ""
-		s.st.Ended = false
+		if opts != s.media.Options || s.st.Ended || s.retry {
+			s.pending.Start(ctx, opts)
+		}
+		s.retry = false
+	}
+}
+
+// Keep the current player running until the replacement produces a frame.
+func (s *session) acceptPending(frame media.Frame) {
+	if frame.Err != nil {
+		s.pending.Stop()
+		s.st.MediaError = frame.Err.Error()
+		s.record("媒体读取失败")
+		if s.media.Last == nil && s.port == nil {
+			s.wanted = false
+		}
+		return
+	}
+	if frame.Image == nil {
+		return
+	}
+	s.media.Stop()
+	s.media, s.pending = s.pending, media.Player{}
+	s.media.Last = frame.Image
+	s.st.Skipped = frame.Skipped
+	s.st.Ended = false
+	s.st.MediaError = ""
+	if s.wanted && s.port == nil {
+		s.discover()
 	}
 }
 
@@ -310,6 +344,7 @@ func (e *engine) run(parent context.Context) {
 		cancel()
 		e.kernel.Stop()
 		s.closePort()
+		s.pending.Stop()
 		s.media.Stop()
 		<-done
 		s.record("退出")
@@ -343,7 +378,7 @@ func (e *engine) run(parent context.Context) {
 			}
 			s.lost()
 		case <-clock.C:
-			if s.cfg.Theme == prefs.Custom && s.media.Last != nil && media.IsMovie(s.cfg.Media.File) && !s.st.Ended {
+			if s.cfg.Theme == prefs.Custom && s.media.Last != nil && media.IsMovie(s.media.Options.File) && !s.st.Ended {
 				continue
 			}
 			if s.cfg.Theme == prefs.Custom && s.cfg.Style.Overlay == 0 {
@@ -358,6 +393,9 @@ func (e *engine) run(parent context.Context) {
 				s.paint(false)
 			}
 			continue
+		case frame := <-s.pending.Frames:
+			s.acceptPending(frame)
+			send = frame.Image != nil
 		case frame := <-s.media.Frames:
 			if frame.Err != nil {
 				s.st.MediaError = frame.Err.Error()
@@ -371,11 +409,7 @@ func (e *engine) run(parent context.Context) {
 			}
 			if frame.Image != nil {
 				s.st.Skipped = frame.Skipped
-				first := s.media.Last == nil
 				s.media.Last = frame.Image
-				if first && s.wanted && s.port == nil {
-					s.discover()
-				}
 			}
 		case s.inspectingGPU = <-e.details:
 			s.syncSources(ctx)
@@ -408,7 +442,7 @@ func (e *engine) run(parent context.Context) {
 				s.openError = ""
 				s.discover()
 			case replay:
-				s.media.Stop()
+				s.retry = true
 			case toggleLive:
 				s.openError = ""
 				if s.wanted || s.port != nil {
@@ -419,6 +453,7 @@ func (e *engine) run(parent context.Context) {
 					s.discover()
 				} else {
 					s.wanted = true
+					s.retry = s.st.MediaError != ""
 					s.discover()
 					heartbeat.Reset(1500 * time.Millisecond)
 				}

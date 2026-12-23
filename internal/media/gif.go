@@ -15,11 +15,17 @@ import (
 	"tianjifeng/internal/prefs"
 )
 
-// DecodeAll retains every paletted frame. Bound the canvas, frame count and
-// total decompressed pixels before letting it allocate a single frame.
-func smallGIF(b []byte) bool {
+// Keep the global palette and each image's preceding control extensions.
+// Decode large animations one frame at a time instead of retaining all pixels.
+type gifIndex struct {
+	header []byte
+	blocks [][]byte
+	pixels int
+}
+
+func indexGIF(b []byte) *gifIndex {
 	if len(b) < 13 || string(b[:3]) != "GIF" {
-		return false
+		return nil
 	}
 	size := func(p []byte) int { return int(binary.LittleEndian.Uint16(p)) * int(binary.LittleEndian.Uint16(p[2:])) }
 	table := func(v byte) int {
@@ -29,31 +35,40 @@ func smallGIF(b []byte) bool {
 		return 6 << uint(v&7)
 	}
 	if n := size(b[6:]); n == 0 || n > 2_000_000 {
-		return false
+		return nil
 	}
-	pos, frames, pixels := 13+table(b[10]), 0, 0
+	pos := 13 + table(b[10])
+	if pos >= len(b) {
+		return nil
+	}
+	idx := &gifIndex{header: b[:pos]}
+	start := pos
 	for pos < len(b) {
+		isImage := b[pos] == 0x2c
 		switch b[pos] {
 		case 0x3b:
-			return frames > 0
+			if len(idx.blocks) == 0 {
+				return nil
+			}
+			return idx
 		case 0x21:
 			pos += 2
 		case 0x2c:
 			if pos+10 > len(b) {
-				return false
+				return nil
 			}
-			frames++
-			pixels += size(b[pos+5:])
-			if frames > 600 || pixels > 16_000_000 {
-				return false
+			n := size(b[pos+5:])
+			if n == 0 || n > 2_000_000 || len(idx.blocks) >= 600 {
+				return nil
 			}
+			idx.pixels += n
 			pos += 11 + table(b[pos+9])
 		default:
-			return false
+			return nil
 		}
 		for {
 			if pos >= len(b) {
-				return false
+				return nil
 			}
 			n := int(b[pos])
 			pos += 1 + n
@@ -61,50 +76,79 @@ func smallGIF(b []byte) bool {
 				break
 			}
 		}
+		if isImage {
+			idx.blocks = append(idx.blocks, b[start:pos])
+			start = pos
+		}
 	}
-	return false
+	return nil
 }
+
+var errGIFNeedsDecoder = errors.New("GIF 过大或格式异常，请检查文件或安装 FFmpeg")
 
 func nativeGIF(ctx context.Context, m prefs.Media, push func(Frame) bool) error {
 	f, err := os.Open(m.File)
 	if err != nil {
 		return errors.New("无法打开 GIF")
 	}
-	data, err := io.ReadAll(io.LimitReader(f, 16<<20))
+	data, err := io.ReadAll(io.LimitReader(f, (16<<20)+1))
 	f.Close()
-	if err != nil || !smallGIF(data) {
-		return errors.New("GIF 过大或格式异常，请检查文件或安装 FFmpeg")
+	if err != nil || len(data) > 16<<20 {
+		return errGIFNeedsDecoder
 	}
-	g, err := gif.DecodeAll(bytes.NewReader(data))
+	idx := indexGIF(data)
+	if idx == nil {
+		return errGIFNeedsDecoder
+	}
+	cfg, err := gif.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return errors.New("GIF 解码失败")
+		return errGIFNeedsDecoder
 	}
-	canvas := image.NewRGBA(image.Rect(0, 0, g.Config.Width, g.Config.Height))
+	var cached *gif.GIF
+	if idx.pixels <= 16_000_000 {
+		cached, err = gif.DecodeAll(bytes.NewReader(data))
+		if err != nil {
+			return errGIFNeedsDecoder
+		}
+	}
+	canvas := image.NewRGBA(image.Rect(0, 0, cfg.Width, cfg.Height))
 	var previous *image.RGBA
 	interval := time.Second / time.Duration(m.FPS())
 
 	for {
 		clear(canvas.Pix)
-		for i, frame := range g.Image {
+		for i, block := range idx.blocks {
 			if ctx.Err() != nil {
 				return nil
 			}
-			if g.Disposal[i] == gif.DisposalPrevious {
+			now := time.Now()
+			g, j := cached, i
+			if g == nil {
+				g, err = gif.DecodeAll(io.MultiReader(bytes.NewReader(idx.header), bytes.NewReader(block), bytes.NewReader([]byte{0x3b})))
+				if err != nil || len(g.Image) != 1 {
+					if i == 0 {
+						return errGIFNeedsDecoder
+					}
+					return errors.New("GIF 解码失败")
+				}
+				j = 0
+			}
+			frame := g.Image[j]
+			if g.Disposal[j] == gif.DisposalPrevious {
 				if previous == nil {
 					previous = image.NewRGBA(canvas.Bounds())
 				}
 				copy(previous.Pix, canvas.Pix)
 			}
 			draw.Draw(canvas, frame.Bounds(), frame, frame.Bounds().Min, draw.Over)
-			now := time.Now()
 			if !push(Frame{Image: FitImage(canvas, m.Fit)}) {
 				return nil
 			}
-			if len(g.Image) == 1 || m.Once && i == len(g.Image)-1 {
+			if len(idx.blocks) == 1 || m.Once && i == len(idx.blocks)-1 {
 				push(Frame{Ended: true})
 				return nil
 			}
-			delay := time.Duration(g.Delay[i]) * 10 * time.Millisecond
+			delay := time.Duration(g.Delay[j]) * 10 * time.Millisecond
 			if delay < 20*time.Millisecond {
 				delay = 100 * time.Millisecond
 			}
@@ -113,7 +157,7 @@ func nativeGIF(ctx context.Context, m prefs.Media, push func(Frame) bool) error 
 				return nil
 			case <-time.After(max(0, max(delay, interval)-time.Since(now))):
 			}
-			switch g.Disposal[i] {
+			switch g.Disposal[j] {
 			case gif.DisposalPrevious:
 				copy(canvas.Pix, previous.Pix)
 			case gif.DisposalBackground:
