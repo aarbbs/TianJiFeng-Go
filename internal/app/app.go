@@ -112,8 +112,10 @@ func ready(relaunched bool) {
 	if !previewCheck && path != "" {
 		d.saveNow = func(next prefs.Settings) error {
 			if err := prefs.Save(path, next); err != nil {
+				d.saveFailed.Set(true)
 				return err
 			}
+			d.saveFailed.Set(false)
 			current, saved = next, next
 			return nil
 		}

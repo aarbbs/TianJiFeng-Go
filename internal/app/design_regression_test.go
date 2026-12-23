@@ -171,6 +171,11 @@ func TestArtClipPreview(t *testing.T) {
 	if !tt.HasExactText("核对写入") {
 		t.Fatal(tt.Texts())
 	}
+	press(t, tt, "表盘")
+	press(t, tt, "系统")
+	if d.art.clip.Peek() != clip || d.art.confirm.Peek() {
+		t.Fatal("navigation discarded the prepared clip or opened confirmation")
+	}
 	d.ctx = t.Context()
 	d.info.Set(status{Port: "COM7"})
 	d.art.jobs = make(chan artJob, 1)

@@ -9,18 +9,22 @@ import (
 func tone(light, dark string) s.Color { return s.LightDark(s.Hex(light), s.Hex(dark)) }
 
 var (
-	foreground = tone("#172C36", "#E7F1F4")
-	quiet      = tone("#576B76", "#A1B5C1")
-	accent     = tone("#007664", "#6EE2C7")
-	surface    = tone("#FFFFFF", "#212A32")
-	border     = tone("#DEE7EA", "#37424B")
-	soft       = tone("#EFF5F6", "#2B3641")
-	selected   = tone("#E4F7F0", "#173F3B")
-	hover      = s.Hover(s.Background(soft))
-	row        = s.Of(s.Align(s.Center), s.Gap(10))
-	label      = s.Of(s.FontSize(13), s.TextColor(quiet))
-	hint       = s.Of(s.FontSize(12), s.TextColor(quiet))
-	strong     = s.Of(s.FontSize(14), s.FontWeight(s.Semibold))
+	foreground = tone("#162738", "#ECF3F9")
+	rail       = tone("#F7F9FC", "#182129")
+	workspace  = tone("#EDF2F7", "#10171F")
+
+	dim      = tone("#486173", "#B2C3CF")
+	quiet    = tone("#506576", "#ABBFCC")
+	accent   = tone("#007664", "#6EE2C7")
+	surface  = tone("#FFFFFF", "#1D2732")
+	border   = tone("#DEE7EA", "#37424B")
+	soft     = tone("#EFF5F6", "#2B3641")
+	selected = tone("#D7F4ED", "#14453F")
+	hover    = s.Hover(s.Background(soft))
+	row      = s.Of(s.Align(s.Center), s.Gap(10))
+	label    = s.Of(s.FontSize(13), s.TextColor(quiet))
+	hint     = s.Of(s.FontSize(12), s.TextColor(quiet))
+	strong   = s.Of(s.FontSize(14), s.FontWeight(s.Semibold))
 )
 
 func followWindows(mode *ui.Signal[int], native bool) {
@@ -38,7 +42,7 @@ func followWindows(mode *ui.Signal[int], native bool) {
 	for _, t := range []*ui.Theme{&light, &dark} {
 		t.FontSize = 14
 		t.Radius = 7
-		t.ScrollbarWidth = 5
+		t.ScrollbarWidth = 7
 		t.Focus = t.Accent
 		t.DisabledOpacity = 0.55
 	}
@@ -65,6 +69,15 @@ func glyph(path string) *ui.SVG {
 }
 
 var (
+	plusIcon     = glyph("M12 5v14M5 12h14")
+	checkIcon    = glyph("M5 12l5 5L20 7")
+	undoIcon     = glyph("M9 4L3 10l6 6M4 10h10a6 6 0 0 1 0 12")
+	redoIcon     = glyph("M15 4l6 6-6 6M20 10H10a6 6 0 0 0 0 12")
+	bookIcon     = glyph("M5 4q0-1 1-1h12q1 0 1 1v17l-7-5-7 5Z")
+	sunIcon      = glyph("M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1")
+	rotateIcon   = glyph("M3 9a9 9 0 0 1 17-1m0-5v5h-5M21 15a9 9 0 0 1-17 1m0 5v-5h5")
+	eyeIcon      = glyph("M2 12Q12-4 22 12Q12 28 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0")
+	eyeOffIcon   = glyph("M3 3l18 18M10 5q6-1 12 7l-3 4M6 7l-4 5q7 10 15 6")
 	chevronIcon  = glyph("M6 9l6 6 6-6")
 	shieldIcon   = glyph("M12 2l8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5Z M8 12l3 3 5-6")
 	globeIcon    = glyph("M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M2 12h20 M12 2c6 5 6 15 0 20-6-5-6-15 0-20Z")

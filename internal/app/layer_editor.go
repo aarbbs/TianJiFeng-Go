@@ -42,11 +42,20 @@ func layerTitle(l prefs.Layer) string {
 
 func (d *dashboard) layerPane() {
 	e := d.layers
-	pane(func() {
+	ui.Column().Style(s.Padding(4, 16, 10, 16), s.Gap(10)).Children(func() {
 		reset := ui.NewSignal(false)
 		ui.AlertDialog(reset, bi("新建空白", "New canvas"), bi("替换当前画布？已保存的方案不变。", "Replace this canvas? Saved profiles are kept."), ui.AlertButton{Label: tr("取消")}, ui.AlertButton{Label: bi("新建", "Create"), OnClick: d.blankLayers})
 		ui.Row().Style(row).Children(func() {
-			section(bi("添加图层", "Add layer"))
+			ui.Show(func() bool { return d.theme.Get() == prefs.Layers }, func() {
+				undo := func() { e.travel(false) }
+				redo := func() { e.travel(true) }
+				ui.Shortcut(ui.Cmd, ui.KeyZ, undo)
+				ui.Shortcut(ui.Cmd, ui.KeyY, redo)
+				ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ, redo)
+				iconButton(bi("撤销", "Undo"), undoIcon, undo).Tooltip(bi("撤销", "Undo") + "  Ctrl+Z").Disabled(func() bool { return e.historySizes.Get()[0] == 0 })
+				iconButton(bi("重做", "Redo"), redoIcon, redo).Tooltip(bi("重做", "Redo") + "  Ctrl+Y").Disabled(func() bool { return e.historySizes.Get()[1] == 0 })
+				ui.Switch(e.snap, bi("吸附", "Snap"))
+			}, func() { section(bi("添加图层", "Add layer")) })
 			ui.Spacer()
 			button(bi("新建空白", "New canvas")).OnClick(func() {
 				if c := e.canvas.Peek(); c != nil && len(c.Items) > 0 {
@@ -59,7 +68,11 @@ func (d *dashboard) layerPane() {
 		ui.Row().Style(s.Gap(5)).Children(func() {
 			for k := 0; k <= prefs.ShapeLayer; k++ {
 				name := layerKind(k)
-				button(name).Style(s.Grow(1), s.Width(0), s.Padding(0, 2)).OnClick(func() {
+				add := bi("添加", "Add ") + name
+				ui.ButtonBase().Label(add).Tooltip(add).Style(control, s.Grow(1), s.Width(0), s.Padding(0, 2), s.Gap(3)).Children(func() {
+					icon(plusIcon, 13).Style(s.TextColor(accent))
+					ui.Text(name)
+				}).OnClick(func() {
 					l := prefs.NewLayer(k)
 					if k == prefs.TextLayer {
 						l.Text = bi("自定义文字", "Your text")
@@ -75,17 +88,32 @@ func (d *dashboard) layerPane() {
 				})
 			}
 		})
+	})
+	pane(func() {
 		ui.Show(func() bool { return d.theme.Get() != prefs.Layers }, func() {
-			ui.Text(bi("添加图层后切换到独立画布，也可在内置表盘页转换模板。", "Add a layer or convert a built-in dial to start editing.")).Style(hint)
-			ui.Show(func() bool { return e.canvas.Get() != nil }, func() {
-				button(bi("继续编辑画布", "Resume canvas")).OnClick(func() { d.activateCanvas(e.canvas.Peek(), -1) })
+			ui.Column().Style(s.Background(rail), s.Radius(12), s.Padding(18, 14), s.Gap(12), s.Align(s.Center)).Children(func() {
+				icon(layersIcon, 32).Style(s.TextColor(accent))
+				ui.Show(func() bool { return e.canvas.Get() != nil }, func() {
+					ui.Text(func() string {
+						if c := e.canvas.Get(); c != nil {
+							return fmt.Sprintf(bi("上次的画布 · %d 层", "Last canvas · %d layers"), len(c.Items))
+						}
+						return ""
+					}).Style(strong)
+					ui.Text(bi("新图层会添加到上次的画布。", "New layers go onto your last canvas.")).Style(label)
+					primary(bi("继续编辑画布", "Resume canvas")).OnClick(func() { d.activateCanvas(e.canvas.Peek(), e.selected.Peek()) })
+				}, func() {
+					section(bi("开始设计画布", "Create a canvas"))
+					ui.Text(bi("从上方添加第一个图层，或用当前内置表盘创建模板。", "Add a layer above or start from a built-in layout.")).Style(label)
+					ui.Show(func() bool { return d.theme.Get() != prefs.Custom }, func() {
+						primary(bi("转为可编辑图层", "Convert to layers")).OnClick(d.templateLayers)
+					}, func() {
+						actionButton(bi("选择内置表盘", "Choose a dial"), gaugeIcon).OnClick(func() { d.tab.Set(builtinsTab) })
+					})
+				})
 			})
 		}, func() {
-			ui.Row().Style(row).Children(func() {
-				ui.Text(bi("在预览中选择并拖动", "Select and drag in preview")).Style(hint)
-				ui.Spacer()
-				ui.Switch(e.snap, bi("吸附", "Snap"))
-			})
+			ui.Text(bi("拖动图层移动，拖角缩放。方向键微调，Shift 加速。", "Drag to move or resize at corners. Shift + arrows moves 10 px.")).Style(hint)
 			ui.Show(func() bool { return d.info.Get().layerError }, func() {
 				button(bi("检查并重试素材", "Retry layer media")).OnClick(func() { d.do(replay) })
 			})
@@ -96,58 +124,88 @@ func (d *dashboard) layerPane() {
 				}
 				return [][2]int{{index, e.revision.Get()}}
 			}, func(k [2]int) [2]int { return k }, func(k [2]int) { d.layerProperties(k[0]) })
-			rule()
-			section(bi("图层 · 上方优先", "Layers · front first"))
-			ui.For(func() []int {
-				c := e.canvas.Get()
-				if c == nil {
-					return nil
-				}
-				ids := make([]int, len(c.Items))
-				for j := range ids {
-					ids[j] = len(ids) - 1 - j
-				}
-				return ids
-			}, func(i int) int { return i }, func(i int) {
-				get := func() prefs.Layer { l, _ := layerAt(e.canvas.Get(), i); return l }
-				name := func() string { return fmt.Sprintf("%02d  %s", i+1, layerTitle(get())) }
-				ui.Row().Style(row, s.Gap(4)).Children(func() {
-					button(name).Tooltip(name).Style(s.Width(0), s.Grow(1), s.SingleLine(true), s.Justify(s.Start), s.Padding(0, 6), s.Dynamic(func() s.Attr {
-						if e.selected.Get() == i {
-							return s.Of(s.Background(selected), s.TextColor(accent))
-						}
-						return s.Attr{}
-					})).OnClick(func() { e.selected.Set(i) })
-					button(func() string {
-						if get().Hidden {
-							return bi("显示", "Show")
-						}
-						return bi("隐藏", "Hide")
-					}).Style(s.Padding(0, 6)).OnClick(func() { e.change(i, func(l *prefs.Layer) { l.Hidden = !l.Hidden }) })
-					for _, dir := range []int{1, -1} {
-						op := bi("上移", "Raise")
-						symbol := "↑"
-						if dir < 0 {
-							op = bi("下移", "Lower")
-							symbol = "↓"
-						}
-						button(symbol).Label(op).Style(s.Width(30), s.Padding(0)).Disabled(func() bool { _, ok := layerAt(e.canvas.Get(), i+dir); return !ok }).OnClick(func() { d.orderLayer(i, dir) })
+			ui.Show(func() bool { return e.selected.Get() < 0 }, func() {
+				ui.Text(func() string {
+					if c := e.canvas.Get(); c == nil || len(c.Items) == 0 {
+						return bi("画布为空，点击上方按钮添加图层。", "Use the buttons above to add the first layer.")
 					}
-				})
+					return bi("选择左侧图层或点击预览，即可编辑属性。", "Select a layer in the list or preview to edit it.")
+				}).Style(label)
 			})
 			toggle(tr("隐藏时钟秒数"), d.hideSeconds)
-			d.outputControls()
 		})
 	})
 }
 
+func (d *dashboard) layerStack() {
+	e := d.layers
+	count := ui.NewMemo(func() int {
+		if c := e.canvas.Get(); c != nil {
+			return len(c.Items)
+		}
+		return 0
+	})
+	rule()
+	ui.Row().Style(row, s.Padding(4, 4), s.Gap(4)).Children(func() {
+		ui.Text(func() string {
+			return fmt.Sprintf(bi("图层 · %d", "Layers · %d"), count.Get())
+		}).Style(s.FontSize(13), s.FontWeight(s.Semibold))
+		ui.Spacer()
+		for _, dir := range []int{1, -1} {
+			op, symbol := bi("上移", "Raise"), "↑"
+			if dir < 0 {
+				op, symbol = bi("下移", "Lower"), "↓"
+			}
+			button(symbol).Label(op).Tooltip(op).Style(s.Width(27), s.Height(27), s.Padding(0)).Disabled(func() bool {
+				i := e.selected.Get()
+				_, ok := layerAt(e.canvas.Get(), i+dir)
+				return i < 0 || !ok
+			}).OnClick(func() { d.orderLayer(e.selected.Peek(), dir) })
+		}
+	})
+	ui.ScrollView().Style(s.Grow(1), s.Height(0), s.Gap(3), s.Padding(0, 10, 4, 0)).Children(func() {
+		ui.For(func() []int {
+			ids := make([]int, count.Get())
+			for j := range ids {
+				ids[j] = len(ids) - 1 - j
+			}
+			return ids
+		}, func(i int) int { return i }, func(i int) {
+			get := ui.NewMemo(func() prefs.Layer { l, _ := layerAt(e.canvas.Get(), i); return l }).Get
+			selectedLayer := func() bool { return e.selected.Get() == i }
+			name := func() string { return fmt.Sprintf("%02d  %s", i+1, layerTitle(get())) }
+			line := ui.Row().Style(row, s.Gap(1), s.Height(34), s.Radius(6), s.Background(func() s.Color {
+				if selectedLayer() {
+					return selected
+				}
+				return s.Transparent
+			}))
+			line.Children(func() {
+				ui.ButtonBase().Label(name).Tooltip(name).Checked(selectedLayer).Style(s.Width(0), s.Grow(1), s.Height(34), s.Direction(s.Horizontal), s.Justify(s.Start), s.Align(s.Center), s.Padding(0, 6), s.Radius(6), s.Cursor(s.CursorPointer), s.FontSize(13), s.TextColor(quiet), hover, s.Checked(s.TextColor(accent), s.FontWeight(s.Semibold))).OnClick(func() { e.selected.Set(i) }).Children(func() { ui.Text(name).Style(s.SingleLine(true), s.MaxWidth(s.Fill)) })
+				ui.Show(func() bool { return get().Hidden }, func() {
+					iconButton(bi("显示", "Show"), eyeOffIcon, func() { e.change(i, func(l *prefs.Layer) { l.Hidden = false }) }).Style(s.Width(27), s.Height(27), s.BorderWidth(0), s.Background(s.Transparent))
+				}, func() {
+					iconButton(bi("隐藏", "Hide"), eyeIcon, func() { e.change(i, func(l *prefs.Layer) { l.Hidden = true }) }).Style(s.Width(27), s.Height(27), s.BorderWidth(0), s.Background(s.Transparent))
+				})
+			})
+			ui.Watch(selectedLayer, func(sel, _ bool) {
+				if sel {
+					line.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+				}
+			})
+		})
+	})
+	ui.Text(bi("上方图层优先显示", "Top layers appear first")).Style(hint, s.Padding(4, 6))
+}
+
 func bindProp[T comparable](e *layerEditor, i int, get func(prefs.Layer) T, put func(*prefs.Layer, T)) *ui.Signal[T] {
 	read := func() T { l, _ := layerAt(e.canvas.Get(), i); return get(l) }
+	group := e.newGroup()
 	v := ui.NewSignal(ui.Untrack(read))
 	ui.Watch(read, func(next, _ T) { v.Set(next) })
 	ui.Watch(v.Get, func(next, _ T) {
 		if e.selected.Peek() == i {
-			e.change(i, func(l *prefs.Layer) { put(l, next) })
+			e.edit(i, group, false, func(l *prefs.Layer) { put(l, next) })
 			// Reflect bounds applied by change even when the model didn't move.
 			if actual := ui.Untrack(read); next != actual {
 				v.Set(actual)
@@ -173,8 +231,8 @@ func (d *dashboard) layerProperties(i int) {
 		v := bindProp(e, i, func(l prefs.Layer) float64 { return float64(*fieldOf(&l)) }, func(l *prefs.Layer, f float64) { *fieldOf(l) = int(math.Round(f)) })
 		ui.Row().Style(row, s.Gap(6)).Children(func() {
 			ui.Text(name).Style(label, s.Width(60))
-			ui.Slider(v, float64(lo), float64(hi)).Label(name).Style(s.Grow(1))
-			ui.Text(func() string { return fmt.Sprintf("%.0f", v.Get()) }).Style(s.Width(32))
+			ui.StepSlider(v, float64(lo), float64(hi), 1).Label(name).Style(s.Grow(1), s.Width(0))
+			numberField(v, name, lo, hi)
 		})
 	}
 	choiceValue := func(fieldOf func(*prefs.Layer) *int) *ui.Signal[int] {
@@ -191,7 +249,7 @@ func (d *dashboard) layerProperties(i int) {
 		if l.Kind == prefs.DataLayer {
 			name = bi("前缀（可选）", "Optional prefix")
 		}
-		ui.TextInput(text).Label(name).Placeholder(name).Style(s.Height(34))
+		ui.TextInput(text).MaxLength(256).Label(name).Placeholder(name).Style(s.Height(34))
 		ui.Row().Style(row).Children(func() {
 			segments(bi("对齐", "Align"), choiceValue(func(l *prefs.Layer) *int { return &l.Align }), bi("左", "Left"), bi("中", "Center"), bi("右", "Right")).Style(s.Grow(1), s.Width(0))
 			ui.Switch(bindProp(e, i, func(l prefs.Layer) bool { return l.Bold }, func(l *prefs.Layer, v bool) { l.Bold = v }), bi("粗体", "Bold"))
@@ -222,15 +280,56 @@ func (d *dashboard) layerProperties(i int) {
 			}
 		})
 		ui.Row().Style(row, s.Gap(6)).Children(func() {
-			ui.TextInput(hex).Label(bi("颜色 RGB", "RGB color")).Placeholder("RRGGBB").Style(s.Height(30), s.Width(90))
+			ui.TextInput(hex).MaxLength(7).Label(bi("颜色 RGB", "RGB color")).Placeholder("RRGGBB").Style(s.Height(32), s.Width(92)).OnFocus(func(in bool) {
+				if !in {
+					cur, _ := layerAt(e.canvas.Peek(), i)
+					hex.Set(fmt.Sprintf("%06X", cur.RGB))
+				}
+			})
 			for _, col := range []string{"EFF8FF", "5CEBC7", "B39DFF", "FFB057", "FF86A0", "111827"} {
-				ui.ButtonBase().Label("#"+col).Style(s.Width(22), s.Height(22), s.Radius(11), s.BorderWidth(1), s.BorderColor(border), s.Background(s.Hex("#"+col)), s.Cursor(s.CursorPointer)).OnClick(func() { hex.Set(col) })
+				picked := func() bool { return strings.EqualFold(strings.TrimPrefix(hex.Get(), "#"), col) }
+				ui.ButtonBase().Label("#"+col).Tooltip("#"+col).Checked(picked).Style(s.Width(24), s.Height(24), s.Radius(12), s.BorderWidth(1), s.BorderColor(border), s.Background(s.Hex("#"+col)), s.Cursor(s.CursorPointer), s.Justify(s.Center), s.Align(s.Center),
+					s.Checked(s.BorderColor(accent), s.BorderWidth(2)), s.Hover(s.BorderColor(accent))).OnClick(func() { hex.Set(col) }).Children(func() {
+					ui.Show(picked, func() {
+						color := s.Hex("#142638")
+						if col == "111827" {
+							color = s.Hex("#FFFFFF")
+						}
+						icon(checkIcon, 14).Style(s.TextColor(color))
+					})
+				})
 			}
 		})
+		ui.Show(func() bool {
+			v := strings.TrimPrefix(hex.Get(), "#")
+			_, err := strconv.ParseUint(v, 16, 24)
+			return len(v) != 6 || err != nil
+		}, func() {
+			ui.Text(bi("请输入六位色值，例如 5CEBC7", "Enter a six-digit color such as 5CEBC7")).Style(hint, s.TextColor(s.Palette.Danger))
+		})
 	}
-	num(bi("透明度", "Opacity"), 0, 100, func(l *prefs.Layer) *int { return &l.Opacity })
+	num(bi("不透明度", "Opacity"), 0, 100, func(l *prefs.Layer) *int { return &l.Opacity })
 	num("X", 0, 479, func(l *prefs.Layer) *int { return &l.X })
 	num("Y", 0, 479, func(l *prefs.Layer) *int { return &l.Y })
 	num(bi("宽", "Width"), 1, 480, func(l *prefs.Layer) *int { return &l.W })
 	num(bi("高", "Height"), 1, 480, func(l *prefs.Layer) *int { return &l.H })
+}
+
+// Preserve incomplete text until commit so entering a precise coordinate
+// doesn't move the layer through every intermediate digit.
+func numberField(v *ui.Signal[float64], name string, lo, hi int) {
+	format := func() string { return strconv.Itoa(int(v.Get())) }
+	value := ui.NewSignal(ui.Untrack(format))
+	ui.Watch(format, func(s, _ string) { value.Set(s) })
+	commit := func() {
+		if n, err := strconv.Atoi(strings.TrimSpace(value.Peek())); err == nil {
+			v.Set(float64(min(hi, max(lo, n))))
+		}
+		value.Set(ui.Untrack(format))
+	}
+	ui.TextInput(value).OnSubmit(commit).Label(name+bi("数值", " value")).OnFocus(func(in bool) {
+		if !in {
+			commit()
+		}
+	}).Style(s.Width(54), s.Height(30), s.FontSize(13))
 }

@@ -28,35 +28,61 @@ func (d *dashboard) readings(name string, values func(sensors.Sample) string) {
 	})
 }
 
+// Keep each value next to its own unit and label, including when one
+// sensor is unavailable. The sample is shared with the preview.
+func (d *dashboard) processorStats(gpu bool) {
+	ui.Row().Style(s.Padding(10), s.Gap(8), s.Background(rail), s.Radius(8)).Children(func() {
+		for i, name := range []string{tr("负载"), tr("温度"), bi("功耗", "Power")} {
+			if i > 0 {
+				divider()
+			}
+			read := func() string {
+				m := d.info.Get().Sample
+				values := [3]int{m.CPU, m.CPUTemp, m.CPUWatts}
+				if gpu {
+					values = [3]int{m.GPU, m.GPUTemp, m.GPUWatts}
+				}
+				return render.Value(values[i], [3]string{"%", " °C", " W"}[i])
+			}
+			ui.Column().Style(s.Width(0), s.Grow(1), s.Gap(3), s.Align(s.Center)).Children(func() {
+				ui.Text(name).Style(hint)
+				ui.Text(read).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.SingleLine(true)).Tooltip(read)
+			})
+		}
+	})
+}
+
 func (d *dashboard) sensorPane() {
-	pane(func() {
-		field(tr("数据源"), func() {
-			stringDropdown(tr("数据源"), d.source, func() []string { return []string{sources[prefs.Auto], sources[prefs.PawnIO], sources[prefs.Argus]} }).Style(s.Grow(1), s.Width(0))
-		})
-		ui.Show(func() bool { return d.source.Get() == sources[prefs.PawnIO] }, d.kernelPane, func() {
-			button(tr("采集权限设置")).OnClick(d.guide.manual)
-		})
-		choice(tr("采样间隔"), d.interval, tr("1 秒"), tr("2 秒"), tr("5 秒"))
-		ui.Column().Style(s.Background(soft), s.Padding(12), s.Gap(7), s.Radius(10)).Children(func() {
-			ui.Text(func() string {
-				m := d.info.Get().Sample
-				return fmt.Sprintf(tr("实际来源   %s    ·    %s"), tr(m.Source), m.Time.Format("15:04:05"))
-			}).Style(label, s.TextColor(accent))
-			ui.Text(func() string {
-				m := d.info.Get().Sample
-				if d.source.Get() == sources[prefs.PawnIO] && m.TemperatureSource != "PawnIO" {
-					if m.KernelInfo != "" {
-						return tr(m.KernelInfo)
+	scroll := pane(func() {
+		d.sections[0] = ui.Column().Style(s.Gap(10)).Children(func() {
+			field(tr("数据源"), func() {
+				stringDropdown(tr("数据源"), d.source, func() []string { return []string{sources[prefs.Auto], sources[prefs.PawnIO], sources[prefs.Argus]} }).Style(s.Grow(1), s.Width(0))
+			})
+			choice(tr("采样间隔"), d.interval, tr("1 秒"), tr("2 秒"), tr("5 秒"))
+			ui.Show(func() bool { return d.source.Get() == sources[prefs.PawnIO] }, d.kernelPane, func() {
+				actionButton(tr("采集权限设置"), shieldIcon).OnClick(d.guide.manual)
+			})
+			ui.Column().Style(s.Background(soft), s.Padding(12), s.Gap(7), s.Radius(10)).Children(func() {
+				ui.Text(func() string {
+					m := d.info.Get().Sample
+					return fmt.Sprintf(tr("实际来源   %s    ·    %s"), tr(m.Source), m.Time.Format("15:04:05"))
+				}).Style(label, s.TextColor(accent))
+				ui.Text(func() string {
+					m := d.info.Get().Sample
+					if d.source.Get() == sources[prefs.PawnIO] && m.TemperatureSource != "PawnIO" {
+						if m.KernelInfo != "" {
+							return tr(m.KernelInfo)
+						}
+						return tr("正在等待 PawnIO 数据。")
 					}
-					return tr("正在等待 PawnIO 数据。")
-				}
-				if m.CPUTemp >= 0 && m.TemperatureSource != "" {
-					return tr("CPU 封装温度来自 ") + m.TemperatureSource + tr("。")
-				}
-				return tr("CPU 温度不可用，表盘显示负载。可选择 PawnIO 直接采集，或手动选择 Argus。")
-			}).Style(hint)
+					if m.CPUTemp >= 0 && m.TemperatureSource != "" {
+						return tr("CPU 封装温度来自 ") + m.TemperatureSource + tr("。")
+					}
+					return tr("CPU 温度不可用，表盘显示负载。可选择 PawnIO 直接采集，或手动选择 Argus。")
+				}).Style(hint)
+			})
 		})
-		ui.Column().Style(s.Gap(8)).Children(func() {
+		d.sections[1] = ui.Column().Style(s.Gap(8)).Children(func() {
 			section(tr("处理器"))
 			model := func() string {
 				v := d.info.Get().Sample.Processor
@@ -66,16 +92,12 @@ func (d *dashboard) sensorPane() {
 				return v
 			}
 			ui.Text(model).Tooltip(model).Style(hint, s.SingleLine(true))
-			d.readings(tr("负载  /  温度"), func(m sensors.Sample) string {
-				return render.Value(m.CPU, "%") + "   /   " + render.Value(m.CPUTemp, " °C")
-			})
-			d.readings(tr("频率  /  功耗"), func(m sensors.Sample) string {
-				return render.Value(m.CPUMHz, " MHz") + "   /   " + render.Value(m.CPUWatts, " W")
-			})
+			d.processorStats(false)
+			d.readings(bi("处理器频率", "CPU clock"), func(m sensors.Sample) string { return render.Value(m.CPUMHz, " MHz") })
 			optionalReading(d, tr("最忙逻辑处理器"), func(m sensors.Sample) int { return m.BusiestThread }, " %")
 		})
 		rule()
-		ui.Column().Style(s.Gap(9)).Children(func() {
+		d.sections[2] = ui.Column().Style(s.Gap(9)).Children(func() {
 			section(tr("监测显卡"))
 			toggle(tr("使用 NVIDIA NVML"), d.useNVML)
 			ui.Show(func() bool { return !d.useNVML.Get() }, func() {
@@ -99,19 +121,15 @@ func (d *dashboard) sensorPane() {
 				return m.Adapter
 			}
 			ui.Text(model).Tooltip(model).Style(hint, s.SingleLine(true))
-			d.readings(tr("负载  /  温度"), func(m sensors.Sample) string {
-				return render.Value(m.GPU, "%") + "   /   " + render.Value(m.GPUTemp, " °C")
-			})
-			d.readings(tr("显存  /  功耗"), func(m sensors.Sample) string {
-				return capacity(m.VRAMUsed, m.VRAMTotal) + "   /   " + render.Value(m.GPUWatts, " W")
-			})
+			d.processorStats(true)
+			d.readings(bi("显存占用", "VRAM used"), func(m sensors.Sample) string { return capacity(m.VRAMUsed, m.VRAMTotal) })
 			optionalReading(d, tr("显卡核心频率"), func(m sensors.Sample) int { return m.GPUMHz }, " MHz")
 			optionalReading(d, tr("显卡风扇"), func(m sensors.Sample) int { return m.GPUFan }, " %")
 			optionalReading(d, tr("显卡热点"), func(m sensors.Sample) int { return m.GPUHotspot }, " °C")
 			optionalReading(d, tr("显存温度"), func(m sensors.Sample) int { return m.VRAMTemp }, " °C")
 		})
 		rule()
-		ui.Column().Style(s.Gap(9)).Children(func() {
+		d.sections[3] = ui.Column().Style(s.Gap(9)).Children(func() {
 			section(tr("内存与系统"))
 			d.readings(tr("已用  /  总计"), func(m sensors.Sample) string { return capacity(m.RAMUsed, m.RAMTotal) })
 			d.readings(tr("内存最高温度"), func(m sensors.Sample) string { return render.Value(m.RAMTemp, " °C") })
@@ -122,6 +140,7 @@ func (d *dashboard) sensorPane() {
 		})
 		ui.Text(tr("未提供的读数显示为 --。显卡编号随数据源变化，切换后请核对型号。")).Style(hint)
 	})
+	scroll.TrackScroll(d.sensorScroll)
 }
 
 func optionalReading(d *dashboard, name string, read func(sensors.Sample) int, unit string) {

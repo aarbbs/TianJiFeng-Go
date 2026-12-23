@@ -18,6 +18,12 @@ const autoPort = "自动识别"
 var sources = []string{"Windows", "Argus", "", "", "", "PawnIO + Windows"}
 
 type dashboard struct {
+	lastDesign                                    int
+	lastAction                                    action
+	sections                                      [5]ui.Element
+	settingsScroll, sensorScroll                  *ui.ScrollState
+	saveFailed                                    *ui.Signal[bool]
+	dialPreviews                                  map[int]*ui.Bitmap
 	assets                                        *ui.Signal[[]prefs.Asset]
 	assetPath                                     string
 	assetsError                                   bool
@@ -75,52 +81,69 @@ func gpuIndex(label string) int {
 	return n + 1
 }
 
+func designTab(theme int) int {
+	switch theme {
+	case prefs.Custom:
+		return mediaTab
+	case prefs.Layers:
+		return layersTab
+	default:
+		return builtinsTab
+	}
+}
+
 func newDashboard(c prefs.Settings, st status) *dashboard {
 	preview := st.Preview
 	st.Preview = nil
-	tab := builtinsTab
-	if c.Theme == prefs.Custom {
-		tab = mediaTab
-	}
+	tab := designTab(c.Theme)
 	port := c.Preferred
 	if port == "" {
 		port = tr(autoPort)
 	}
-	if c.Theme == prefs.Layers {
-		tab = layersTab
-	}
-	return &dashboard{assets: ui.NewSignalFunc([]prefs.Asset(nil), slices.Equal[[]prefs.Asset]), search: ui.NewSignal(""), sortProfiles: ui.NewSignal(0), layers: newLayerEditor(c.Canvas),
-		previewImage: preview, art: newArtEditor(),
-		guide:      newPawnGuide(c.SkipPawnGuide),
-		candidate:  ui.NewSignal[*prefs.Profile](nil),
-		runAsAdmin: ui.NewSignal(c.RunAsAdmin), useNVML: ui.NewSignal(!c.Sensors.DisableNVML),
-		rememberPawn: ui.NewSignal(c.RememberPawn), language: ui.NewSignal(c.Language), appearance: ui.NewSignal(c.Appearance),
-		updates:     newUpdates(c.DisableUpdateChecks, c.Updates),
-		info:        ui.NewSignal(st),
-		busy:        ui.NewSignal(false),
-		login:       ui.NewSignal(false),
-		once:        ui.NewSignal(c.Media.Once),
-		hideSeconds: ui.NewSignal(c.Style.HideSeconds),
-		tab:         ui.NewSignal(tab),
-		theme:       ui.NewSignal(c.Theme),
-		rotation:    ui.NewSignal(c.Rotation / 90),
-		brightness:  ui.NewSignal(float64(c.Brightness)),
-		palette:     ui.NewSignal(c.Style.Palette),
-		overlay:     ui.NewSignal(c.Style.Overlay),
-		placement:   ui.NewSignal(c.Style.Placement),
-		fit:         ui.NewSignal(c.Media.Fit),
-		rate:        ui.NewSignal(c.Media.Rate),
-		interval:    ui.NewSignal(c.Sensors.Interval),
-		quality:     ui.NewSignal(c.Quality),
-		port:        ui.NewSignal(port),
-		media:       ui.NewSignal(c.Media.File),
-		source:      ui.NewSignal(sources[c.Sensors.Source]),
-		gpu:         ui.NewSignal(gpuLabel(c.Sensors.GPUIndex, st.Sample)),
-		notice:      ui.NewSignal(""),
-		bitmap:      ui.NewBitmap(preview),
-		hasDecoder:  ui.NewSignal(media.DecoderPath() != ""),
-		profiles:    ui.NewSignalFunc([]prefs.Profile(nil), slices.Equal[[]prefs.Profile]),
-		profileName: ui.NewSignal(""),
+	return &dashboard{
+		lastDesign:     tab,
+		settingsScroll: ui.NewScrollState(),
+		sensorScroll:   ui.NewScrollState(),
+		saveFailed:     ui.NewSignal(false),
+		assets:         ui.NewSignalFunc([]prefs.Asset(nil), slices.Equal[[]prefs.Asset]),
+		search:         ui.NewSignal(""),
+		sortProfiles:   ui.NewSignal(0),
+		layers:         newLayerEditor(c.Canvas),
+		previewImage:   preview,
+		art:            newArtEditor(),
+		guide:          newPawnGuide(c.SkipPawnGuide),
+		candidate:      ui.NewSignal[*prefs.Profile](nil),
+		runAsAdmin:     ui.NewSignal(c.RunAsAdmin),
+		useNVML:        ui.NewSignal(!c.Sensors.DisableNVML),
+		rememberPawn:   ui.NewSignal(c.RememberPawn),
+		language:       ui.NewSignal(c.Language),
+		appearance:     ui.NewSignal(c.Appearance),
+		updates:        newUpdates(c.DisableUpdateChecks, c.Updates),
+		info:           ui.NewSignal(st),
+		busy:           ui.NewSignal(false),
+		login:          ui.NewSignal(false),
+		once:           ui.NewSignal(c.Media.Once),
+		hideSeconds:    ui.NewSignal(c.Style.HideSeconds),
+		tab:            ui.NewSignal(tab),
+		theme:          ui.NewSignal(c.Theme),
+		rotation:       ui.NewSignal(c.Rotation / 90),
+		brightness:     ui.NewSignal(float64(c.Brightness)),
+		palette:        ui.NewSignal(c.Style.Palette),
+		overlay:        ui.NewSignal(c.Style.Overlay),
+		placement:      ui.NewSignal(c.Style.Placement),
+		fit:            ui.NewSignal(c.Media.Fit),
+		rate:           ui.NewSignal(c.Media.Rate),
+		interval:       ui.NewSignal(c.Sensors.Interval),
+		quality:        ui.NewSignal(c.Quality),
+		port:           ui.NewSignal(port),
+		media:          ui.NewSignal(c.Media.File),
+		source:         ui.NewSignal(sources[c.Sensors.Source]),
+		gpu:            ui.NewSignal(gpuLabel(c.Sensors.GPUIndex, st.Sample)),
+		notice:         ui.NewSignal(""),
+		bitmap:         ui.NewBitmap(preview),
+		hasDecoder:     ui.NewSignal(media.DecoderPath() != ""),
+		profiles:       ui.NewSignalFunc([]prefs.Profile(nil), slices.Equal[[]prefs.Profile]),
+		profileName:    ui.NewSignal(""),
 	}
 }
 
@@ -141,6 +164,14 @@ func (d *dashboard) update(st status) {
 	st.Preview = nil
 	d.info.Set(st)
 	if st.Completed {
+		if d.busy.Peek() && d.lastAction == rescan {
+			switch {
+			case st.PanelError != "":
+				d.notice.Set(tr(st.PanelError))
+			case st.Port != "":
+				d.notice.Set(tr("设备已识别") + " · " + st.Port)
+			}
+		}
 		d.busy.Set(false)
 	}
 }
@@ -150,6 +181,7 @@ func (d *dashboard) do(a action) {
 		return
 	}
 	d.notice.Set("")
+	d.lastAction = a
 	d.busy.Set(true)
 	d.request(a)
 }

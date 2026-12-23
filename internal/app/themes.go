@@ -8,6 +8,9 @@ import (
 	"image/png"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 
@@ -58,10 +61,27 @@ func applyTheme(data []byte, cfg prefs.Settings) (prefs.Settings, error) {
 	return next, nil
 }
 
+var mediaExtensions = []string{"jpg", "jpeg", "png", "bmp", "webp", "mp4", "mov", "mkv", "webm", "avi", "m4v", "gif"}
+
+// File drops follow the same first-frame check as the native file picker.
+// Reject ambiguous batches and non-local paths before passing a file on.
+func (d *dashboard) dropMedia(files []string) {
+	if len(files) != 1 {
+		d.notice.Set(bi("请一次拖入一个文件", "Drop one file at a time"))
+		return
+	}
+	path := files[0]
+	if !filepath.IsAbs(path) || len(filepath.VolumeName(path)) != 2 || !slices.Contains(mediaExtensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")) {
+		d.notice.Set(bi("请选择本机图片、GIF 或视频", "Choose a local image, GIF or video"))
+		return
+	}
+	d.chooseFile(path)
+}
+
 func (d *dashboard) pickMedia() { d.pickLocal(d.chooseFile) }
 func (d *dashboard) pickLocal(accept func(string)) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: tr("选择本地图片或视频"), Filters: []mygo.FileFilter{
-		{Name: tr("图片和视频"), Extensions: []string{"jpg", "jpeg", "png", "bmp", "webp", "mp4", "mov", "mkv", "webm", "avi", "m4v", "gif"}},
+		{Name: tr("图片和视频"), Extensions: mediaExtensions},
 	}})
 	if err != nil {
 		d.notice.Set(tr("无法打开媒体选择器"))

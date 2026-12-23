@@ -4,6 +4,7 @@ import (
 	"image"
 	"math"
 	"slices"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -11,17 +12,77 @@ import (
 )
 
 type layerEditor struct {
-	canvas   *ui.Signal[*prefs.Canvas]
-	selected *ui.Signal[int]
-	snap     *ui.Signal[bool]
-	revision *ui.Signal[int]
+	canvas           *ui.Signal[*prefs.Canvas]
+	selected         *ui.Signal[int]
+	snap             *ui.Signal[bool]
+	revision         *ui.Signal[int]
+	undo, redo       []canvasEdit
+	historySizes     *ui.Signal[[2]int]
+	group, lastGroup uint64
+	lastChange       time.Time
 }
 
 func newLayerEditor(c *prefs.Canvas) *layerEditor {
-	return &layerEditor{ui.NewSignal(c), ui.NewSignal(-1), ui.NewSignal(true), ui.NewSignal(0)}
+	return &layerEditor{canvas: ui.NewSignal(c), selected: ui.NewSignal(-1), snap: ui.NewSignal(true), revision: ui.NewSignal(0), historySizes: ui.NewSignal([2]int{})}
+}
+
+// History holds immutable canvas snapshots only. A drag is one edit and
+// consecutive changes of a single property are coalesced while typing.
+type canvasEdit struct {
+	canvas   *prefs.Canvas
+	selected int
+}
+
+func (e *layerEditor) snapshot() canvasEdit {
+	c := e.canvas.Peek()
+	if c == nil {
+		c = &prefs.Canvas{Version: 1}
+	}
+	return canvasEdit{c, e.selected.Peek()}
+}
+
+func (e *layerEditor) newGroup() uint64 {
+	e.group++
+	return e.group
+}
+
+func (e *layerEditor) remember(group uint64, drag bool) {
+	if group == 0 || group != e.lastGroup || !drag && time.Since(e.lastChange) > 650*time.Millisecond {
+		if len(e.undo) == 40 {
+			e.undo = slices.Delete(e.undo, 0, 1)
+		}
+		e.undo = append(e.undo, e.snapshot())
+		e.redo = nil
+		e.historySizes.Set([2]int{len(e.undo), len(e.redo)})
+	}
+	e.lastGroup, e.lastChange = group, time.Now()
+}
+
+func (e *layerEditor) travel(forward bool) {
+	from, to := &e.undo, &e.redo
+	if forward {
+		from, to = to, from
+	}
+	if len(*from) == 0 {
+		return
+	}
+	n := len(*from) - 1
+	edit := (*from)[n]
+	*from = slices.Delete(*from, n, n+1)
+	*to = append(*to, e.snapshot())
+	e.lastGroup = 0
+	e.restore(edit.canvas, edit.selected)
+	e.historySizes.Set([2]int{len(e.undo), len(e.redo)})
 }
 
 func (e *layerEditor) set(c *prefs.Canvas, index int) {
+	if !c.Equal(e.canvas.Peek()) {
+		e.remember(0, false)
+	}
+	e.restore(c, index)
+}
+
+func (e *layerEditor) restore(c *prefs.Canvas, index int) {
 	e.canvas.Set(c)
 	e.selected.Set(index)
 	e.revision.Set(e.revision.Peek() + 1)
@@ -35,6 +96,10 @@ func layerAt(c *prefs.Canvas, i int) (prefs.Layer, bool) {
 }
 
 func (e *layerEditor) change(i int, update func(*prefs.Layer)) {
+	e.edit(i, 0, false, update)
+}
+
+func (e *layerEditor) edit(i int, group uint64, drag bool, update func(*prefs.Layer)) {
 	c := e.canvas.Peek()
 	l, ok := layerAt(c, i)
 	if !ok {
@@ -49,6 +114,7 @@ func (e *layerEditor) change(i int, update func(*prefs.Layer)) {
 	next := c.Clone()
 	next.Items[i] = l
 	if next.Valid() {
+		e.remember(group, drag)
 		e.canvas.Set(next)
 	}
 }
@@ -63,6 +129,7 @@ func (d *dashboard) activateCanvas(c *prefs.Canvas, index int) {
 	d.theme.Set(prefs.Layers)
 	d.tab.Set(layersTab)
 }
+
 func (d *dashboard) addLayer(l prefs.Layer) {
 	c := d.layers.canvas.Peek().Clone()
 	c.Items = append(c.Items, l)
@@ -201,36 +268,121 @@ func (d *dashboard) layerGestures(el ui.Element) {
 		p.StrokeDashed(b, s.Hex("#72FFDE"), 1, 1.6)
 		for _, x := range []float32{b.X, b.X + b.W} {
 			for _, y := range []float32{b.Y, b.Y + b.H} {
-				p.Fill(ui.Rect{X: x - 2.5, Y: y - 2.5, W: 5, H: 5}, s.Hex("#FFFFFF"), 1)
+				p.Fill(ui.Rect{X: x - 3.5, Y: y - 3.5, W: 7, H: 7}, s.Hex("#FFFFFF"), 1)
 			}
 		}
 	})
 	size := el.Size()
-	index, dx, dy := -1, 0, 0
-	el.OnPointer(func(ev ui.PointerEvent) {
+	index := -1
+	var start image.Point
+	var original prefs.Layer
+	var group uint64
+	var corner image.Point
+	var revision int
+	el.Focusable().OnKey(func(ev ui.KeyEvent) bool {
+		i := e.selected.Peek()
+		if !edit() || i < 0 || ev.Mods&^ui.Shift != 0 {
+			return false
+		}
+		step := 1
+		if ev.Mods == ui.Shift {
+			step = 10
+		}
+		delta := image.Point{}
+		switch ev.Key {
+		case ui.KeyLeft:
+			delta.X = -step
+		case ui.KeyRight:
+			delta.X = step
+		case ui.KeyUp:
+			delta.Y = -step
+		case ui.KeyDown:
+			delta.Y = step
+		case ui.KeyEscape:
+			e.selected.Set(-1)
+			return true
+		case ui.KeyDelete:
+			if !ev.Repeat {
+				d.orderLayer(i, 0)
+			}
+			return true
+		default:
+			return false
+		}
+		e.change(i, func(l *prefs.Layer) { l.X += delta.X; l.Y += delta.Y })
+		return true
+	}).OnPointer(func(ev ui.PointerEvent) {
 		if !edit() || ev.Button != 0 {
 			index = -1
 			return
 		}
 		k := 480 / float64(max(1, size.Get().Width))
-		x, y := int(math.Round(float64(ev.X)*k)), int(math.Round(float64(ev.Y)*k))
+		p := image.Pt(int(math.Round(float64(ev.X)*k)), int(math.Round(float64(ev.Y)*k)))
 		switch ev.Kind {
 		case ui.PointerPress:
-			index = hitLayer(e.canvas.Peek(), x, y)
-			e.selected.Set(index)
-			if l, ok := layerAt(e.canvas.Peek(), index); ok {
-				dx = x - l.X
-				dy = y - l.Y
+			el.Focus()
+			start, revision, group = p, e.revision.Peek(), e.newGroup()
+			index = e.selected.Peek()
+			corner = image.Point{}
+			if l, ok := layerAt(e.canvas.Peek(), index); ok && !l.Hidden {
+				corner = resizeCorner(l.Rect(), p, int(math.Ceil(7*k)))
 			}
+			if corner == (image.Point{}) {
+				index = hitLayer(e.canvas.Peek(), p.X, p.Y)
+				e.selected.Set(index)
+			}
+			original, _ = layerAt(e.canvas.Peek(), index)
 		case ui.PointerMove:
-			if index >= 0 {
-				e.change(index, func(l *prefs.Layer) {
-					l.X = snapCoord(x-dx, l.W, e.snap.Peek())
-					l.Y = snapCoord(y-dy, l.H, e.snap.Peek())
+			if index >= 0 && revision == e.revision.Peek() && index == e.selected.Peek() {
+				e.edit(index, group, true, func(l *prefs.Layer) {
+					delta := p.Sub(start)
+					if corner == (image.Point{}) {
+						l.X, l.Y = original.X, original.Y
+						if delta.X != 0 {
+							l.X = snapCoord(original.X+delta.X, l.W, e.snap.Peek())
+						}
+						if delta.Y != 0 {
+							l.Y = snapCoord(original.Y+delta.Y, l.H, e.snap.Peek())
+						}
+						return
+					}
+					l.X, l.W = resizeEdge(original.X, original.W, delta.X, corner.X, e.snap.Peek())
+					l.Y, l.H = resizeEdge(original.Y, original.H, delta.Y, corner.Y, e.snap.Peek())
 				})
 			}
 		case ui.PointerRelease, ui.PointerCancel:
 			index = -1
 		}
 	})
+}
+
+// Pick the closest handle on tiny layers where the hit areas overlap.
+func resizeCorner(r image.Rectangle, p image.Point, radius int) image.Point {
+	axis := func(v, lo, hi int) int {
+		a, b := math.Abs(float64(v-lo)), math.Abs(float64(v-hi))
+		if min(a, b) > float64(radius) {
+			return 0
+		}
+		if a < b {
+			return -1
+		}
+		return 1
+	}
+	x, y := axis(p.X, r.Min.X, r.Max.X), axis(p.Y, r.Min.Y, r.Max.Y)
+	if x == 0 || y == 0 {
+		return image.Point{}
+	}
+	return image.Pt(x, y)
+}
+
+func resizeEdge(pos, size, delta, side int, snap bool) (int, int) {
+	if delta == 0 {
+		return pos, size
+	}
+	end := pos + size
+	if side < 0 {
+		next := min(end-1, snapCoord(pos+delta, 0, snap))
+		return next, end - next
+	}
+	return pos, max(1, snapCoord(end+delta, 0, snap)-pos)
 }

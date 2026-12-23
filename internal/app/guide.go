@@ -143,6 +143,7 @@ func (d *dashboard) pawnDialog() {
 		ui.Row().Style(row).Children(func() {
 			button(tr("跳过且不再提示")).Disabled(g.busy.Get).OnClick(d.skipGuide)
 			ui.Spacer()
+			button(bi("稍后设置", "Not now")).OnClick(func() { g.open.Set(false) })
 			button(tr("去传感器页")).OnClick(func() { g.open.Set(false); d.tab.Set(sensorsTab) })
 		})
 	})

@@ -19,7 +19,11 @@ func toastViewport() {
 		if t.ID == "star" {
 			icon(starIcon, 20).Style(s.TextColor(accent))
 		}
-		ui.Text(t.Title).Style(s.FontSize(13), s.MaxWidth(134))
+		width := float32(320)
+		if t.ID == "star" {
+			width = 134
+		}
+		ui.Text(t.Title).Style(s.FontSize(13), s.MaxWidth(width))
 		if t.Action != "" {
 			t.ActionButton().Style(control, s.Padding(0, 8), s.TextColor(accent)).Children(func() {
 				ui.Text(t.Action)

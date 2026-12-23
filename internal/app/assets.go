@@ -113,27 +113,32 @@ func refers(p prefs.Profile, path string) bool {
 	return false
 }
 
-func nameDialog(title, initial string, ok func(string) bool) func() {
+func (d *dashboard) nameDialog(title, initial string, limit int, ok func(string) bool) func() {
 	open := ui.NewSignal(false)
 	ui.Dialog(open, func(p ui.Element) {
 		value := ui.NewSignal(initial)
 		p.Style(s.Width(360), s.Padding(20), s.Gap(14), s.Background(surface), s.TextColor(foreground))
 		ui.Text(title).Style(strong)
-		ui.TextInput(value).Label(title).Style(s.Height(36))
-		invalid := ui.NewSignal(false)
-		ui.Show(invalid.Get, func() {
-			ui.Text(bi("请检查名称或配置目录", "Check the name or configuration folder.")).Style(hint)
+		failure := ui.NewSignal("")
+		empty := func() bool { return strings.TrimSpace(value.Get()) == "" }
+		save := func() {
+			if empty() {
+				return
+			}
+			if ok(strings.TrimSpace(value.Peek())) {
+				open.Set(false)
+			} else {
+				failure.Set(d.notice.Peek())
+			}
+		}
+		ui.TextInput(value).MaxLength(limit).SetTextSelection(0, len([]rune(initial))).OnSubmit(save).Label(title).AutoFocus().Style(s.Height(36))
+		ui.Show(func() bool { return failure.Get() != "" }, func() {
+			ui.Text(failure.Get).Style(hint, s.TextColor(s.Palette.Danger))
 		})
 		ui.Row().Style(row).Children(func() {
 			ui.Spacer()
 			button(tr("取消")).OnClick(func() { open.Set(false) })
-			primary(bi("保存名称", "Save name")).OnClick(func() {
-				if ok(strings.TrimSpace(value.Peek())) {
-					open.Set(false)
-				} else {
-					invalid.Set(true)
-				}
-			})
+			primary(bi("保存名称", "Save name")).Disabled(empty).OnClick(save)
 		})
 	})
 	return func() { open.Set(true) }
@@ -151,7 +156,25 @@ func (d *dashboard) assetPane() {
 		button(bi("导入素材", "Add media")).OnClick(func() { d.importAsset(nil) })
 	})
 	ui.Text(bi("只引用本机文件。替换或移除条目不改原文件，已保存的方案仍引用原路径。", "Files stay in place. Replacing or removing a listing leaves saved profiles linked to their original paths.")).Style(hint)
-	ui.For(d.assets.Get, func(a prefs.Asset) string { return a.Name }, d.assetRow)
+	query := ui.NewSignal("")
+	visible := ui.NewMemoFunc(func() []prefs.Asset {
+		q := strings.ToLower(strings.TrimSpace(query.Get()))
+		if q == "" {
+			return d.assets.Get()
+		}
+		return slices.DeleteFunc(slices.Clone(d.assets.Get()), func(a prefs.Asset) bool {
+			return !strings.Contains(strings.ToLower(a.Name), q) && !strings.Contains(strings.ToLower(filepath.Base(a.File)), q)
+		})
+	}, slices.Equal[[]prefs.Asset])
+	ui.Show(func() bool { return len(d.assets.Get()) > 2 || query.Get() != "" }, func() {
+		name := bi("搜索素材或文件名", "Search media or filename")
+		ui.Row().Style(row).Children(func() {
+			ui.TextInput(query).Label(name).Placeholder(name).Style(s.Width(0), s.Grow(1), s.Height(34))
+			iconButton(bi("清空搜索", "Clear search"), closeIcon, func() { query.Set("") }).Disabled(func() bool { return query.Get() == "" })
+		})
+		ui.Show(func() bool { return len(visible.Get()) == 0 }, func() { ui.Text(bi("没有匹配的素材", "No matching media")).Style(label) })
+	})
+	ui.For(visible.Get, func(a prefs.Asset) string { return a.Name }, d.assetRow)
 }
 func (d *dashboard) assetRow(a prefs.Asset) {
 	remove := ui.NewSignal(false)
@@ -168,7 +191,7 @@ func (d *dashboard) assetRow(a prefs.Asset) {
 		}
 		return d.saveAssets(items)
 	}
-	rename := nameDialog(bi("重命名素材", "Rename media"), a.Name, func(v string) bool { return mutate(false, v) })
+	rename := d.nameDialog(bi("重命名素材", "Rename media"), a.Name, 80, func(v string) bool { return mutate(false, v) })
 	ui.AlertDialog(remove, bi("移除素材", "Remove media"), bi("仅删除素材库记录，原文件和方案会保留。", "Only the listing will be removed. Files and profiles will be kept."), ui.AlertButton{Label: tr("取消")}, ui.AlertButton{Label: tr("确认删除"), Destructive: true, OnClick: func() { mutate(true, "") }})
 	ui.Column().Style(s.Padding(10), s.Gap(8), s.Background(soft), s.Radius(10)).Children(func() {
 		ui.Row().Style(row).Children(func() {

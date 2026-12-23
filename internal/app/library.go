@@ -98,8 +98,11 @@ func (d *dashboard) newProfile(blank bool) {
 		cfg.Canvas = &prefs.Canvas{Version: 1}
 		p = prefs.Snapshot(name, cfg)
 	}
-	if d.saveProfiles(append([]prefs.Profile{p}, d.profiles.Peek()...), bi("已创建方案", "Profile created")) && blank {
-		d.applyProfile(p)
+	if d.saveProfiles(append([]prefs.Profile{p}, d.profiles.Peek()...), bi("已创建方案", "Profile created")) {
+		d.search.Set("")
+		if blank {
+			d.applyProfile(p)
+		}
 	}
 }
 func (d *dashboard) profileList() []prefs.Profile {
@@ -120,24 +123,75 @@ func (d *dashboard) profileList() []prefs.Profile {
 	return list
 }
 
+func (d *dashboard) saveAs(name string) bool {
+	p := d.snapshot(name)
+	if !d.saveProfiles(append([]prefs.Profile{p}, d.profiles.Peek()...), tr("已保存「")+p.Name+tr("」")) {
+		return false
+	}
+	d.search.Set("")
+	return true
+}
+
+func (d *dashboard) quickSave() {
+	title := bi("保存方案", "Save profile")
+	open := ui.NewSignal(false)
+	show := func() {
+		if !d.libraryError {
+			open.Set(true)
+		} else {
+			d.tab.Set(profilesTab)
+		}
+	}
+	ui.Shortcut(ui.Cmd, ui.KeyS, show)
+	actionButton(title, bookIcon).Tooltip(title + "  Ctrl+S").OnClick(show).Style(s.TextColor(accent))
+	ui.Dialog(open, func(panel ui.Element) {
+		panel.Style(s.Width(380), s.Padding(22), s.Gap(14), s.Background(surface), s.TextColor(foreground))
+		section(tr("保存当前画面"))
+		name := ui.NewSignal(uniqueName(tr(titles[d.theme.Peek()]), 40, func(v string) bool {
+			return slices.ContainsFunc(d.profiles.Peek(), func(p prefs.Profile) bool { return strings.EqualFold(p.Name, v) })
+		}))
+		failed := ui.NewSignal("")
+		empty := func() bool { return strings.TrimSpace(name.Get()) == "" }
+		save := func() {
+			if empty() {
+				return
+			}
+			if d.saveAs(name.Peek()) {
+				open.Set(false)
+			} else {
+				failed.Set(d.notice.Peek())
+			}
+		}
+		ui.TextInput(name).MaxLength(40).SetTextSelection(0, len([]rune(name.Peek()))).OnSubmit(save).Label(tr("方案名称")).Placeholder(tr("输入方案名称")).AutoFocus().Style(s.Height(36))
+		ui.Text(tr("保存样式、亮度和本机媒体路径，保留设备设置。")).Style(hint)
+		ui.Show(func() bool { return failed.Get() != "" }, func() { ui.Text(failed.Get).Style(label, s.TextColor(s.Palette.Danger)) })
+		ui.Row().Style(row, s.Justify(s.End)).Children(func() {
+			button(tr("取消")).OnClick(func() { open.Set(false) })
+			primary(tr("另存为")).Disabled(empty).OnClick(save)
+		})
+	})
+}
+
 func (d *dashboard) libraryPane() {
 	pane(func() {
 		if d.libraryError {
 			ui.Text(tr("方案文件读取失败。为保护已有内容，已暂停写入。请检查 profiles.json。")).Style(label)
 			return
 		}
-		ui.Row().Style(row).Children(func() {
+		ui.Row().Style(row, s.Wrap(true), s.Gap(6)).Children(func() {
 			section(tr("保存当前画面"))
 			ui.Spacer()
 			button(bi("新建空白", "New canvas")).OnClick(func() { d.newProfile(true) })
 			button(bi("复制当前", "Duplicate")).OnClick(func() { d.newProfile(false) })
 		})
 		ui.Row().Style(row).Children(func() {
-			ui.TextInput(d.profileName).Placeholder(tr("输入方案名称")).Label(tr("方案名称")).Style(s.Grow(1), s.Width(0), s.Height(34), s.FontSize(13))
-			primary(tr("另存为")).Disabled(func() bool { return strings.TrimSpace(d.profileName.Get()) == "" }).OnClick(func() {
-				p := d.snapshot(d.profileName.Peek())
-				d.saveProfiles(append([]prefs.Profile{p}, d.profiles.Peek()...), tr("已保存「")+p.Name+tr("」"))
-			})
+			save := func() {
+				if strings.TrimSpace(d.profileName.Peek()) != "" {
+					d.saveAs(d.profileName.Peek())
+				}
+			}
+			ui.TextInput(d.profileName).MaxLength(40).OnSubmit(save).Placeholder(tr("输入方案名称")).Label(tr("方案名称")).Style(s.Grow(1), s.Width(0), s.Height(34), s.FontSize(13))
+			primary(tr("另存为")).Disabled(func() bool { return strings.TrimSpace(d.profileName.Get()) == "" }).OnClick(save)
 		})
 		ui.Text(tr("保存样式、亮度和本机媒体路径，保留设备设置。")).Style(hint)
 		rule()
@@ -155,13 +209,18 @@ func (d *dashboard) libraryPane() {
 				optionDropdown(bi("排序", "Sort"), d.sortProfiles, bi("保存顺序", "Saved order"), bi("按名称", "Name"), bi("按类型", "Type")).Style(s.Width(115))
 			})
 		})
-		ui.For(d.profileList, func(p prefs.Profile) string { return p.Name }, d.profileRow)
+		visible := ui.NewMemoFunc(d.profileList, slices.Equal[[]prefs.Profile])
+		ui.Show(func() bool { return len(d.profiles.Get()) > 0 && len(visible.Get()) == 0 }, func() {
+			ui.Text(bi("没有匹配的方案", "No matching profiles")).Style(label)
+			button(bi("清空搜索", "Clear search")).OnClick(func() { d.search.Set("") })
+		})
+		ui.For(visible.Get, func(p prefs.Profile) string { return p.Name }, d.profileRow)
 	})
 }
 
 func (d *dashboard) profileRow(p prefs.Profile) {
 	updating, removing := ui.NewSignal(false), ui.NewSignal(false)
-	rename := nameDialog(bi("重命名方案", "Rename profile"), p.Name, func(name string) bool {
+	rename := d.nameDialog(bi("重命名方案", "Rename profile"), p.Name, 40, func(name string) bool {
 		items := slices.Clone(d.profiles.Peek())
 		i := slices.Index(items, p)
 		if i < 0 {

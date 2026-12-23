@@ -241,9 +241,6 @@ func (d *dashboard) deviceArtPane() {
 			ui.Show(func() bool { return a.message.Get() != "" }, func() { ui.Text(a.message.Get).Style(label) })
 		})
 	})
-	ui.Watch(func() [5]int {
-		return [5]int{a.slot.Get(), a.fit.Get(), a.rotation.Get(), a.frames.Get(), boolInt(a.enabled.Get())}
-	}, func(_, _ [5]int) { a.reset() })
 	ui.Dialog(a.confirm, func(p ui.Element) {
 		p.Style(s.Width(440), s.Padding(22), s.Gap(14), s.Background(surface), s.TextColor(foreground))
 		op := bi("仅重启屏幕", "Restart display only")
@@ -266,6 +263,15 @@ func (d *dashboard) deviceArtPane() {
 		})
 	})
 }
+
+// Only invalidate a verified clip when its inputs change. Navigating to
+// another page or switching UI languages must not discard the preview.
+func (a *artEditor) watchInputs() {
+	ui.Watch(func() [5]int {
+		return [5]int{a.slot.Get(), a.fit.Get(), a.rotation.Get(), a.frames.Get(), boolInt(a.enabled.Get())}
+	}, func(_, _ [5]int) { a.reset() })
+}
+
 func boolInt(b bool) int {
 	if b {
 		return 1

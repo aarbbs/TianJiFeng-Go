@@ -35,12 +35,14 @@
 
 ## 界面预览
 
+以下截图展示当前源码的界面，使用示例传感器数据。页首的 v1.0.0 下载仍对应已发布版本。
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/preview-dark.png">
   <img alt="表盘编辑与正向预览，示例传感器数据" src="docs/preview.png">
 </picture>
 
-[浅色](docs/preview.png) · [深色](docs/preview-dark.png) · [我的方案](docs/profiles.png) · [性能方格](docs/overview.png) · [系统设置](docs/settings.png) · [English UI](docs/english.png)
+[浅色](docs/preview.png) · [深色](docs/preview-dark.png) · [我的方案](docs/profiles.png) · [性能方格](docs/overview.png) · [图层编辑](docs/canvas.png) · [系统设置](docs/settings.png) · [English UI](docs/english.png)
 
 ## 安装与运行
 
@@ -57,7 +59,7 @@
 ## 常用功能
 
 - 双环仪表、数字时钟、性能方格和负载条。预览保持正向，设备支持四个旋转方向。
-- 在「表盘」顶部切换内置表盘、媒体和我的方案。可按名称保存、应用、更新和删除多套本机配置。
+- 当前源码中，在「表盘」左侧切换内置表盘、媒体、图层和我的方案。预览下方可直接调整输出方向和亮度。在编辑页按 `Ctrl+S` 可将当前画面另存为方案。
 - 支持图片、GIF 和静音视频，按屏幕实际尺寸裁切、留边或拉伸。媒体可叠加温度、时钟或负载。首次完整播放视频后自动保存小屏副本，重播优先使用缓存。单个视频缓存上限 128 MiB，总容量上限 512 MiB。
 - 界面语言可选自动、中文或 English，外观可选跟随 Windows、浅色或深色，自动恢复上次的窗口大小和位置。登录自启动按需开启，登录启动时自动收起至托盘。
 - 正式发布的安装版支持后台下载、确认后验签更新。免安装版提示前往发布页。支持稳定版和含测试版两种通道。签名安装版可选直连、自动或指定加速代理下载。
